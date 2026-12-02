@@ -7,9 +7,13 @@
  *
  *  1. Model predictions: the NutriHelp medical-report model (obesity level and
  *     diabetes classification) via the existing MedicalPredictionService.
- *  2. Narrative: a short, personalised summary written by an LLM (Groq, then
- *     Gemini) from the computed scores only. No identifiers, and no free text
- *     from the user, ever reach the prompt.
+ *  2. Narrative: a short, personalised summary written by an external LLM
+ *     (Groq, then Gemini if a paid-tier key is confirmed). The prompt holds no
+ *     identifiers and no free text, but it IS health information: age band,
+ *     goal, BMI and BMI category, diabetes screening level, domain scores, the
+ *     top risk and action titles, and calorie and water targets (see
+ *     buildNarrativeFacts). It is only sent when the user agreed to an
+ *     external AI summary; otherwise a template summary is written locally.
  *
  * Neither call can fail the assessment. If the model is unreachable the result
  * says so (`available: false`) and the rules engine carries the assessment; if
@@ -54,11 +58,31 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** Confidence may arrive as 0-1 or 0-100 depending on the model version. */
-function toPercent(value) {
+/** 0-1 (or a legacy 0-100 percentage) to 0-1; missing or unreadable is null, 0 stays 0. */
+function toUnit(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
   const n = Number(value);
-  if (!Number.isFinite(n)) return null;
-  return Math.round(n <= 1 ? n * 100 : n);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+  return n <= 1 ? n : n / 100;
+}
+
+/** Score to a whole percentage; missing stays null, a genuine 0 stays 0. */
+function toPercent(value) {
+  const unit = toUnit(value);
+  return unit === null ? null : Math.round(unit * 100);
+}
+
+/**
+ * Where one prediction came from. The AI service can answer 200 with its own
+ * rule-based estimate when a model fails, so this must be read per prediction.
+ */
+function predictionSource(raw) {
+  const value = raw && (raw.source ?? raw.prediction_source ?? raw.predictionSource ?? raw.method);
+  if (value === undefined || value === null || value === '') return 'unlabelled';
+  const s = String(value).trim().toLowerCase();
+  if (['model', 'ai_model', 'ml', 'ml_model', 'classifier'].includes(s)) return 'ai_model';
+  if (/rule|fallback|estimat|heuristic/.test(s)) return 'ai_service_estimate';
+  return 'unlabelled';
 }
 
 function isPositive(value) {
@@ -67,7 +91,8 @@ function isPositive(value) {
   return ['true', 'yes', 'positive', 'detected', '1'].includes(String(value || '').trim().toLowerCase());
 }
 
-function normaliseModelReport(report, engineResult) {
+function normaliseModelReport(rawReport, engineResult) {
+  const report = (Array.isArray(rawReport) ? rawReport[0] : rawReport) || {};
   const obesity = report.obesity_prediction || report.obesityPrediction || {};
   const diabetes = report.diabetes_prediction || report.diabetesPrediction || {};
   const obesityLevel = obesity.obesity_level || obesity.obesityLevel || null;
@@ -75,24 +100,34 @@ function normaliseModelReport(report, engineResult) {
   const engineBmiKey = engineResult.body.bmiCategory.key;
   const modelBmiKey = OBESITY_TO_BMI_KEY[obesityLevel];
 
+  // Diabetes: the model's score is the probability of the POSITIVE class.
+  // Confidence is reported for the result shown, so a negative result with a
+  // score of 0.10 is 90% confidence, not 10%.
+  let diabetesOut = null;
+  const probability = toUnit(diabetes.probability ?? diabetes.score ?? diabetes.confidence);
+  const hasFlag = diabetes.diabetes !== undefined && diabetes.diabetes !== null;
+  if (hasFlag || probability !== null) {
+    const positive = hasFlag ? isPositive(diabetes.diabetes) : probability >= 0.5;
+    diabetesOut = {
+      positive,
+      probability: probability === null ? null : Math.round(probability * 100),
+      confidence: probability === null ? null : Math.round((positive ? probability : 1 - probability) * 100),
+      source: predictionSource(diabetes),
+      agreesWithScreening: positive === (engineResult.diabetesRisk.level.key !== 'low'),
+    };
+  }
+
   return {
     obesity: obesityLevel
       ? {
         level: obesityLevel,
         label: OBESITY_LABELS[obesityLevel] || obesityLevel.replace(/_/g, ' '),
         confidence: toPercent(obesity.confidence),
+        source: predictionSource(obesity),
         agreesWithBmi: modelBmiKey ? modelBmiKey === engineBmiKey : null,
       }
       : null,
-    diabetes:
-      diabetes && diabetes.diabetes !== undefined
-        ? {
-          positive: isPositive(diabetes.diabetes),
-          confidence: toPercent(diabetes.confidence),
-          agreesWithScreening:
-            isPositive(diabetes.diabetes) === (engineResult.diabetesRisk.level.key !== 'low'),
-        }
-        : null,
+    diabetes: diabetesOut,
   };
 }
 
@@ -122,11 +157,23 @@ async function getModelPredictions(answers, engineResult, deps = {}) {
     const report = result?.body?.medical_report;
     if (!report) throw new Error('Model returned no medical_report');
 
+    const predictions = normaliseModelReport(report, engineResult);
+    // An empty report is not a result: neither prediction is usable.
+    if (!predictions.obesity && !predictions.diabetes) {
+      logger.warn('Health assessment: AI model returned an empty report, using rules engine only');
+      return { available: false, source: 'rules_engine', reason: 'AI model returned no usable prediction' };
+    }
+
+    const sources = [predictions.obesity?.source, predictions.diabetes?.source].filter(Boolean);
     return {
       available: true,
       source: 'nutrihelp_ai_model',
       model: 'NutriHelp medical-report model',
-      ...normaliseModelReport(report, engineResult),
+      modelVersion: result.body.model_version || null,
+      // True when any prediction is the AI service's rule-based estimate or is
+      // not labelled, so the screen does not present it as model output.
+      includesEstimate: sources.some((source) => source !== 'ai_model'),
+      ...predictions,
     };
   } catch (error) {
     logger.warn('Health assessment: AI model unavailable, using rules engine only', {
@@ -234,11 +281,30 @@ async function callGemini(userMessage) {
   return { text: result.response.text(), model: 'gemini' };
 }
 
-async function getNarrative(engineResult, answers, deps = {}) {
-  const providers = deps.narrativeProviders || [
-    process.env.GROQ_API_KEY && callGroq,
-    process.env.GEMINI_API_KEY && callGemini,
+/**
+ * Gemini's unpaid tier lets Google use submitted content to improve its
+ * products, so Gemini is only used when the key is confirmed to be on a paid
+ * plan (HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true). Groq does not train on API
+ * data.
+ */
+function defaultProviders(env = process.env) {
+  return [
+    env.GROQ_API_KEY && callGroq,
+    env.GEMINI_API_KEY && String(env.HEALTH_ASSESSMENT_GEMINI_PAID_TIER).toLowerCase() === 'true' && callGemini,
   ].filter(Boolean);
+}
+
+/**
+ * @param {object} engineResult
+ * @param {object} answers
+ * @param {object} [deps]
+ * @param {boolean} [deps.allowExternalAi=true] false when the user declined an
+ *        external AI summary; nothing is sent to any provider.
+ */
+async function getNarrative(engineResult, answers, deps = {}) {
+  if (deps.allowExternalAi === false) return templateNarrative(engineResult);
+
+  const providers = deps.narrativeProviders || defaultProviders();
 
   if (!providers.length) return templateNarrative(engineResult);
 
@@ -262,5 +328,7 @@ module.exports = {
   parseNarrative,
   buildNarrativeFacts,
   normaliseModelReport,
+  defaultProviders,
+  toPercent,
   DOMAIN_LABELS,
 };

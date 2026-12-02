@@ -29,8 +29,8 @@ export const HealthAssessmentService = {
   getQuestions: () => api.get('/health-assessment/questions'),
 
   /** Submit answers. Resolves to the full assessment result. */
-  submit: (answers, { save = true } = {}) =>
-    api.post('/health-assessment', { answers, consent: true, save }, withAuth({ timeout: 30000 })),
+  submit: (answers, { save = true, externalAiSummary = true } = {}) =>
+    api.post('/health-assessment', { answers, consent: true, save, externalAiSummary }, withAuth({ timeout: 30000 })),
 
   /** Most recent full assessment, or null. */
   getLatest: () => api.get('/health-assessment/latest', withAuth()),

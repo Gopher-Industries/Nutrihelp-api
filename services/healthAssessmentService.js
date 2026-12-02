@@ -43,15 +43,22 @@ const BMI_KEY_TO_OBESITY_LEVEL = {
 /**
  * Body for POST /api/medical-report/plan. Uses the AI model's predictions when
  * they were available, otherwise the rules-engine equivalents.
+ *
+ * Confidence is passed through exactly: a genuine 0 stays 0, and a missing
+ * confidence (or a rules-engine value, which has none) is null. No score is
+ * invented.
  */
 function buildPlanRequest(answers, result, model) {
-  const obesityLevel =
-    (model?.available && model.obesity?.level) || BMI_KEY_TO_OBESITY_LEVEL[result.body.bmiCategory.key];
+  const useObesity = Boolean(model?.available && model.obesity?.level);
+  const useDiabetes = Boolean(model?.available && model.diabetes);
 
-  const diabetes =
-    model?.available && model.diabetes
-      ? model.diabetes.positive
-      : result.diabetesRisk.level.key === 'high';
+  const obesityLevel = useObesity ? model.obesity.level : BMI_KEY_TO_OBESITY_LEVEL[result.body.bmiCategory.key];
+  const diabetes = useDiabetes ? model.diabetes.positive : result.diabetesRisk.level.key === 'high';
+
+  const confidenceOf = (prediction) => {
+    const value = prediction?.confidence;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  };
 
   return {
     medical_report: [
@@ -59,11 +66,11 @@ function buildPlanRequest(answers, result, model) {
         bmi: result.body.bmi,
         obesity_prediction: {
           obesity_level: obesityLevel,
-          confidence: (model?.available && model.obesity?.confidence) || 80,
+          confidence: useObesity ? confidenceOf(model.obesity) : null,
         },
         diabetes_prediction: {
           diabetes,
-          confidence: (model?.available && model.diabetes?.confidence) || 75,
+          confidence: useDiabetes ? confidenceOf(model.diabetes) : null,
         },
       },
     ],
@@ -104,12 +111,13 @@ function createHealthAssessmentService(deps = {}) {
   return {
     getQuestionnaire,
 
-    async submit(userId, { answers, save = true }) {
+    async submit(userId, { answers, save = true, externalAiSummary = true }) {
       const result = engine.assess(answers);
 
       const [model, narrative, previous] = await Promise.all([
         ai.getModelPredictions(answers, result),
-        ai.getNarrative(result, answers),
+        // Only send the anonymised summary to an external LLM if the user agreed.
+        ai.getNarrative(result, answers, { allowExternalAi: externalAiSummary !== false }),
         userId ? safePrevious(userId) : Promise.resolve(null),
       ]);
 

@@ -37,11 +37,13 @@ export default function ResultsView({ assessment, onRetake, onShowHistory }) {
           {narrative?.motivation && <p className="ha-hero__motivation">{narrative.motivation}</p>}
           <p className="ha-source">
             {narrative?.source === 'llm'
-              ? 'Summary written by NutriHelp AI from your scores.'
+              ? 'Summary written by an external AI provider from an anonymised summary of your results.'
               : 'Summary generated from your scores.'}{' '}
-            {model?.available
-              ? 'Scores cross-checked with the NutriHelp AI model.'
-              : 'The NutriHelp AI model was unavailable, so scores come from the clinical rules engine alone.'}
+            {!model?.available
+              ? 'The NutriHelp AI model was unavailable, so scores come from the clinical rules engine alone.'
+              : model.includesEstimate
+                ? 'Scores cross-checked with the NutriHelp AI service; part of that check is an estimate, not model output.'
+                : 'Scores cross-checked with the NutriHelp AI model.'}
           </p>
           {!assessment.persisted && assessment.persistError && (
             <p className="ha-notice" role="status">{assessment.persistError}</p>
@@ -154,6 +156,7 @@ export default function ResultsView({ assessment, onRetake, onShowHistory }) {
                   <dd>
                     {model.obesity.label}
                     {model.obesity.confidence != null && <small> ({model.obesity.confidence}% confidence)</small>}
+                    <SourceNote source={model.obesity.source} />
                     <Agreement agrees={model.obesity.agreesWithBmi} text="your BMI" />
                   </dd>
                 </div>
@@ -164,6 +167,7 @@ export default function ResultsView({ assessment, onRetake, onShowHistory }) {
                   <dd>
                     {model.diabetes.positive ? 'Signal detected' : 'No signal detected'}
                     {model.diabetes.confidence != null && <small> ({model.diabetes.confidence}% confidence)</small>}
+                    <SourceNote source={model.diabetes.source} />
                     <Agreement agrees={model.diabetes.agreesWithScreening} text="the screening score" />
                   </dd>
                 </div>
@@ -208,6 +212,17 @@ function Agreement({ agrees, text }) {
       {agrees ? `Agrees with ${text}` : `Differs from ${text}; ask your GP if unsure`}
     </span>
   );
+}
+
+/** Says when a prediction is not model output, so an estimate is never shown as "AI". */
+function SourceNote({ source }) {
+  if (source === 'ai_service_estimate') {
+    return <small className="ha-source-note"> Estimate from the AI service&apos;s rules (the model was unavailable).</small>;
+  }
+  if (source === 'unlabelled') {
+    return <small className="ha-source-note"> The AI service did not confirm whether this came from the model.</small>;
+  }
+  return null;
 }
 
 function Target({ value, unit, label, note }) {

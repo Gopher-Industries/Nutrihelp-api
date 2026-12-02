@@ -462,3 +462,9 @@
   .ha-block { padding: 12px 0; break-inside: avoid; }
   .ha-dial__fill { animation: none; }
 }
+
+.ha-source-note {
+  display: block;
+  margin-top: 0.25rem;
+  color: #8a5a00;
+}

@@ -12,6 +12,10 @@
 -- cannot be read directly with the public anon key.
 -- =============================================================================
 
+-- One transaction: if any step fails (for example the users check below),
+-- nothing is left half-created.
+BEGIN;
+
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS public.health_assessments (
@@ -36,13 +40,23 @@ CREATE INDEX IF NOT EXISTS idx_health_assessments_user_created
   ON public.health_assessments (user_id, created_at DESC);
 
 -- Remove a user's assessments when the account is deleted.
+-- This constraint is required, not optional: without it, deleting an account
+-- would leave that user's health records behind. If public.users.user_id is
+-- missing the migration fails loudly instead of succeeding without the key,
+-- and the transaction rolls back the CREATE TABLE above.
 DO $$
 BEGIN
-  IF EXISTS (
+  IF NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'user_id'
-  ) AND NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'fk_health_assessments_user'
+  ) THEN
+    RAISE EXCEPTION 'Migration 005: public.users.user_id not found; cannot add ON DELETE CASCADE foreign key for health_assessments';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'fk_health_assessments_user'
+      AND conrelid = 'public.health_assessments'::regclass
   ) THEN
     ALTER TABLE public.health_assessments
       ADD CONSTRAINT fk_health_assessments_user
@@ -54,3 +68,5 @@ ALTER TABLE public.health_assessments ENABLE ROW LEVEL SECURITY;
 
 COMMENT ON TABLE public.health_assessments IS
   'FE-04 AI Health Assessment results. Answers and results are encrypted at rest (CS-17).';
+
+COMMIT;
