@@ -13,6 +13,15 @@
  * The screen must never deal with that, so every variant is handled here and
  * anything the normaliser cannot interpret becomes `null` plus a warning,
  * never a guess.
+ *
+ * Confirmed with the AI team:
+ *   - scores are 0-1. For diabetes the score is the probability of the
+ *     POSITIVE class, so for a negative result the confidence shown is
+ *     1 - score (a negative with score 0.10 is 90% confidence, not 10%).
+ *   - the AI service can answer 200 with its own rule-based estimate when one
+ *     model fails. Each prediction carries a `source` so the screen can tell
+ *     model output from an estimate.
+ *   - an empty report is not a result: it becomes the fallback.
  */
 
 const BMI_BANDS = [
@@ -88,6 +97,23 @@ function toPositive(value) {
   return null;
 }
 
+const MODEL_SOURCE_WORDS = ['model', 'ai_model', 'ml', 'ml_model', 'classifier'];
+const ESTIMATE_SOURCE_WORDS = [
+  'rule', 'rules', 'rule_based', 'rule-based', 'rules_engine', 'fallback',
+  'estimate', 'heuristic', 'backend_estimate', 'local_estimate',
+];
+
+/** Where one prediction came from, as reported by the AI service. */
+function itemSource(raw) {
+  if (!raw || typeof raw !== 'object') return 'unlabelled';
+  const value = raw.source ?? raw.prediction_source ?? raw.predictionSource ?? raw.method;
+  if (value === undefined || value === null || value === '') return 'unlabelled';
+  const s = String(value).trim().toLowerCase();
+  if (MODEL_SOURCE_WORDS.includes(s)) return 'ai_model';
+  if (ESTIMATE_SOURCE_WORDS.includes(s) || /rule|fallback|estimat|heuristic/.test(s)) return 'ai_service_estimate';
+  return 'unlabelled';
+}
+
 function riskLevelFromProbability(probability, thresholds) {
   if (probability === null) return null;
   if (probability >= thresholds.diabetesHigh) return 'high';
@@ -120,7 +146,7 @@ function extractModel(payload, report) {
  * @param {object} inputs   validated contract inputs
  * @param {object} [thresholds]
  * @returns {{ prediction: object, model: object, warnings: string[] } | null}
- *          null when the payload holds no usable report
+ *          null when the payload holds no usable report, or the report is empty
  */
 function normaliseModelPayload(payload, inputs, thresholds = readThresholds()) {
   const report = extractReport(payload);
@@ -142,25 +168,47 @@ function normaliseModelPayload(payload, inputs, thresholds = readThresholds()) {
       modelLabel: String(modelLabel),
       confidence: toUnitInterval(obesity.confidence),
       agreesWithBmi: modelCode === bmiBand.code,
+      source: itemSource(obesity),
     };
     if (!weightCategory.agreesWithBmi) warnings.push('model_disagrees_with_bmi');
   } else {
     warnings.push('weight_prediction_missing');
-    weightCategory = { code: bmiBand.code, label: bmiBand.label, modelLabel: null, confidence: null, agreesWithBmi: null };
+    weightCategory = {
+      code: bmiBand.code,
+      label: bmiBand.label,
+      modelLabel: null,
+      confidence: null,
+      agreesWithBmi: null,
+      source: 'backend_bmi',
+    };
   }
 
-  // Diabetes
+  // Diabetes. The model's score is P(positive class), 0-1.
   const rawDiabetes = report.diabetes_prediction || report.diabetesPrediction || null;
   let diabetes = null;
   if (rawDiabetes && typeof rawDiabetes === 'object') {
     const probability = toUnitInterval(
-      rawDiabetes.probability ?? rawDiabetes.risk_probability ?? rawDiabetes.riskProbability
+      rawDiabetes.probability ??
+        rawDiabetes.risk_probability ??
+        rawDiabetes.riskProbability ??
+        rawDiabetes.score ??
+        rawDiabetes.confidence
     );
+    let positive = toPositive(rawDiabetes.diabetes ?? rawDiabetes.positive);
+    if (positive === null && probability !== null) positive = probability >= 0.5;
+
+    // Confidence in the result actually shown, not in the positive class.
+    let confidence = null;
+    if (probability !== null && positive !== null) {
+      confidence = round(positive ? probability : 1 - probability, 3);
+    }
+
     diabetes = {
-      positive: toPositive(rawDiabetes.diabetes ?? rawDiabetes.positive),
+      positive,
       riskLevel: riskLevelFromProbability(probability, thresholds),
       probability,
-      confidence: toUnitInterval(rawDiabetes.confidence),
+      confidence,
+      source: itemSource(rawDiabetes),
     };
     if (probability === null) warnings.push('probability_unavailable');
     if (diabetes.positive === null && probability === null) {
@@ -171,16 +219,24 @@ function normaliseModelPayload(payload, inputs, thresholds = readThresholds()) {
     warnings.push('diabetes_prediction_missing');
   }
 
+  // An empty report (nothing from either model) is not a result.
+  if (!modelCode && !diabetes) return null;
+
+  const itemSources = [modelCode ? weightCategory.source : null, diabetes ? diabetes.source : null].filter(Boolean);
+  if (itemSources.includes('ai_service_estimate')) warnings.push('ai_service_estimate');
+  if (itemSources.includes('unlabelled')) warnings.push('source_unlabelled');
+  const anyFromModel = itemSources.some((source) => source === 'ai_model' || source === 'unlabelled');
+
   const confidences = [weightCategory.confidence, diabetes && diabetes.confidence].filter((c) => c !== null && c !== undefined);
   const lowConfidence = confidences.some((c) => c < thresholds.confidence);
   if (lowConfidence) warnings.push('low_confidence');
-  const nothingFromModel = !modelCode && !diabetes;
+  const anyEstimate = itemSources.some((source) => source !== 'ai_model');
 
   return {
     prediction: {
       status: 'available',
-      source: 'ai_model',
-      uncertain: lowConfidence || confidences.length === 0 || nothingFromModel,
+      source: anyFromModel ? 'ai_model' : 'fallback_estimate',
+      uncertain: lowConfidence || confidences.length === 0 || anyEstimate,
       bmi,
       weightCategory,
       diabetes,
@@ -202,7 +258,14 @@ function buildFallbackPrediction(inputs) {
     source: 'fallback_estimate',
     uncertain: true,
     bmi,
-    weightCategory: { code: band.code, label: band.label, modelLabel: null, confidence: null, agreesWithBmi: null },
+    weightCategory: {
+      code: band.code,
+      label: band.label,
+      modelLabel: null,
+      confidence: null,
+      agreesWithBmi: null,
+      source: 'backend_bmi',
+    },
     diabetes: null,
   };
 }
@@ -214,6 +277,7 @@ module.exports = {
   toUnitInterval,
   toPositive,
   riskLevelFromProbability,
+  itemSource,
   extractReport,
   normaliseModelPayload,
   buildFallbackPrediction,

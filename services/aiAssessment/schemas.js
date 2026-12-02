@@ -55,12 +55,14 @@ const predictionSchema = Joi.object({
     modelLabel: Joi.string().allow(null).required(),
     confidence: nullableConfidence,
     agreesWithBmi: Joi.boolean().allow(null).required(),
+    source: Joi.string().valid(...ENUMS.predictionItemSource).required(),
   }).required(),
   diabetes: Joi.object({
     positive: Joi.boolean().allow(null).required(),
     riskLevel: Joi.string().valid(...ENUMS.diabetesRiskLevel).allow(null).required(),
     probability: nullableConfidence,
     confidence: nullableConfidence,
+    source: Joi.string().valid(...ENUMS.predictionItemSource).required(),
   })
     .allow(null)
     .required(),

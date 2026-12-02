@@ -9,18 +9,22 @@
  * model), this file and the normaliser change; the screen and the contract do
  * not.
  *
- * The output uses the survey format MedicalPredictionService.encodeMedicalSurvey
- * already accepts on the live /retrieve path, so this reuses what works in
- * production today. Encodings marked "confirm" are open questions in the
- * contract doc: the OpenAPI spec and the code disagree on them.
+ * Every field is mapped explicitly to the codes the NutriHelp-AI model
+ * expects (confirmed by the AI team; see the contract doc, Q3):
+ *   Gender 1 male / 2 female, CAEC 0-3, CALC 0-2 (the model has no "always"
+ *   for alcohol, so it is sent as 2), family_history_with_overweight and SCC
+ *   as "yes"/"no", FAVC and SMOKE as 1/0.
+ * MedicalPredictionService.encodeMedicalSurvey re-checks the same rules, so
+ * this payload goes to Python unchanged.
  */
 
-const FREQUENCY_TO_MODEL = {
-  never: 'no',
-  sometimes: 'Sometimes',
-  frequently: 'Frequently',
-  always: 'Always',
-};
+const SEX_TO_GENDER = { male: 1, female: 2 };
+
+// Snacking between meals: 0 never, 1 sometimes, 2 frequently, 3 always.
+const FREQUENCY_TO_CAEC = { never: 0, sometimes: 1, frequently: 2, always: 3 };
+
+// Alcohol: 0 never, 1 sometimes, 2 frequently. No model code for "always".
+const FREQUENCY_TO_CALC = { never: 0, sometimes: 1, frequently: 2, always: 2 };
 
 const VEGETABLES_TO_FCVC = { rarely: 1, sometimes: 2, always: 3 };
 
@@ -33,6 +37,7 @@ const TRANSPORT_TO_MTRANS = {
 };
 
 const yesNo = (value) => (value ? 'yes' : 'no');
+const oneZero = (value) => (value ? 1 : 0);
 
 /** Daily water in litres to the model's 1 to 3 band. */
 function waterBand(litres) {
@@ -62,21 +67,23 @@ function screenBand(hours) {
  */
 function toModelFeatures(inputs) {
   return {
-    Gender: inputs.sex,
+    Gender: SEX_TO_GENDER[inputs.sex],
     Age: inputs.ageYears,
     Height: Number((inputs.heightCm / 100).toFixed(3)),
     Weight: inputs.weightKg,
     family_history_with_overweight: yesNo(inputs.familyHistoryOverweight),
-    FAVC: yesNo(inputs.highCalorieFoods),
+    // Open with the AI team: the questionnaire asks yes/no, the obesity model
+    // reads FAVC as calorie intake. Sent as 1/0 until that is agreed.
+    FAVC: oneZero(inputs.highCalorieFoods),
     FCVC: VEGETABLES_TO_FCVC[inputs.vegetableFrequency],
     NCP: inputs.mainMealsPerDay,
-    CAEC: FREQUENCY_TO_MODEL[inputs.snackingFrequency], // confirm: string or 0-3 integer
-    SMOKE: yesNo(inputs.smoker),
+    CAEC: FREQUENCY_TO_CAEC[inputs.snackingFrequency],
+    SMOKE: oneZero(inputs.smoker),
     CH2O: waterBand(inputs.waterLitresPerDay),
     SCC: yesNo(inputs.monitorsCalories),
     FAF: activityBand(inputs.activityDaysPerWeek),
     TUE: screenBand(inputs.screenTimeHoursPerDay),
-    CALC: FREQUENCY_TO_MODEL[inputs.alcoholFrequency], // confirm: string or 0-3 integer
+    CALC: FREQUENCY_TO_CALC[inputs.alcoholFrequency],
     MTRANS: TRANSPORT_TO_MTRANS[inputs.transport],
   };
 }

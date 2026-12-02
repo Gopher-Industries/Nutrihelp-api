@@ -97,14 +97,16 @@ Rules:
         "code": "overweight",           // underweight | healthy | overweight | obese_1 | obese_2 | obese_3
         "label": "Overweight",
         "modelLabel": "Overweight_Level_II",  // raw model class, null on fallback
-        "confidence": 0.84,             // 0-1 or null
-        "agreesWithBmi": true           // null on fallback
+        "confidence": 0.84,             // 0-1 or null; a genuine 0 is kept as 0
+        "agreesWithBmi": true,          // null on fallback
+        "source": "ai_model"            // ai_model | ai_service_estimate | backend_bmi | unlabelled
       },
       "diabetes": {                     // null when the model gave nothing usable, and always on fallback
         "positive": true,               // true | false | null when unreadable
-        "riskLevel": null,              // low | moderate | high, only when a probability exists
-        "probability": null,            // 0-1 or null
-        "confidence": 0.78              // 0-1 or null
+        "riskLevel": "high",            // low | moderate | high, only when a probability exists
+        "probability": 0.78,            // model score for the POSITIVE class, 0-1 or null
+        "confidence": 0.78,             // confidence in the result shown: probability if positive, 1 - probability if negative
+        "source": "ai_model"            // ai_model | ai_service_estimate | unlabelled
       }
     },
     "model": { "name": "nutrihelp-medical-report", "version": "unversioned" },  // null on fallback
@@ -116,7 +118,7 @@ Rules:
       "circuitOpen": false,
       "durationMs": 412,
       "confidenceThreshold": 0.6,
-      "warnings": ["probability_unavailable"],
+      "warnings": [],
       "generatedAt": "2026-11-19T05:30:00.000Z",
       "contractVersion": "v1"
     },
@@ -125,6 +127,21 @@ Rules:
   "meta": { "contractVersion": "v1" }
 }
 ```
+
+### Confidence and source (agreed with the AI team)
+
+- Every score from the model is 0-1. For diabetes the score is the probability
+  of the positive class. `probability` carries that score; `confidence` is the
+  confidence in the result actually shown, so a negative result with a score of
+  0.10 has `confidence: 0.9`, never "10% confidence".
+- The AI service can answer `200` with a rule-based estimate when one model
+  fails. Each prediction therefore has its own `source`. The AI service should
+  send `source: "model"` or `source: "rule_based"` inside
+  `obesity_prediction` and `diabetes_prediction`, and `model_version` at the
+  top level of the response. Until it does, predictions are `unlabelled` and
+  the result is marked `uncertain`.
+- An empty `medical_report` is never shown as a result; the response is the
+  fallback with `model_empty_report`.
 
 The backend never invents a diabetes result. When the model is unavailable the
 response still returns `200`, with `status: "unavailable"`, a BMI-only weight
@@ -137,6 +154,9 @@ category and `diabetes: null`.
 | `model_timeout` | The model did not answer within `AI_ASSESSMENT_MODEL_TIMEOUT_MS` (8000 ms). |
 | `model_unreachable` | Connection or HTTP error from the AI service. |
 | `model_bad_response` | The model answered without a usable report. |
+| `model_empty_report` | The model answered 200 with an empty `medical_report` (no obesity or diabetes prediction). Served as the fallback. |
+| `ai_service_estimate` | The AI service returned its own rule-based estimate for at least one prediction (a model failed). The result is `uncertain`. |
+| `source_unlabelled` | The AI service did not say whether a prediction came from the model or an estimate. The result is `uncertain` until the service sends `source`. |
 | `circuit_open` | Five failures in a row; the model is skipped for 60 s. |
 | `low_confidence` | A confidence is below `AI_ASSESSMENT_CONFIDENCE_THRESHOLD` (0.6). |
 | `probability_unavailable` | The model gave a yes/no but no probability, so `riskLevel` is `null`. |
@@ -231,11 +251,13 @@ No database changes, migrations or new secrets are needed.
 |---|---|---|---|
 | Q1 | AI model owner (Type 2 Diabetes model) | What does the T2D model return: a probability, a class, a confidence? Which cut-offs mean low, moderate and high risk? | Return `probability` (0-1). Cut-offs are config, so no code change is needed once agreed. Until then `riskLevel` stays `null` unless a probability is sent. |
 | Q2 | AI model owner | Which inputs does the T2D model need? Waist, family history of diabetes, glucose history and BP medication are in the contract as optional for this reason. | Add any new input as optional (non-breaking); make it required in `v2` only if needed. |
-| Q3 | AI model owner | Exact encoding the service expects for `Gender`, `CAEC`, `CALC` (string or integer)? The docs and code disagree. | Keep today's live encoding; change only `featureMapper.js` once confirmed. |
-| Q4 | AI model owner | Can the service return `model_version` (and `model_name`)? | Yes, at the top level of the response. The normaliser already reads it. |
+| Q3 | AI model owner | Exact encoding the service expects for `Gender`, `CAEC`, `CALC` (string or integer)? | **Resolved.** Gender 1 male / 2 female; CAEC 0 never, 1 sometimes, 2 frequently, 3 always; CALC 0 never, 1 sometimes, 2 frequently (no model code for "always", sent as 2); `family_history_with_overweight` and `SCC` as `"yes"`/`"no"`; FAVC and SMOKE as 1/0. Implemented in `featureMapper.js` and checked again by the shared encoder in `medicalPredictionService.js`. |
+| Q3a | AI model owner | FAVC: the questionnaire asks yes/no ("do you often eat high-calorie food?") but the obesity model reads the number as calorie intake. What should be sent? | Open. Sent as 1/0 today. |
+| Q4 | AI model owner | Can the service return `model_version` (and `model_name`)? | Agreed: the AI team will add it at the top level of the response. The shared backend response handler now preserves it and the normaliser reads it. |
+| Q4a | AI model owner | Endpoint path. | The Python service defines `POST /ai-model/medical-report/retrieve`. `AI_BASE_URL` must include `/ai-model/medical-report` (the default does). The deployed staging route still needs checking. |
 | Q5 | Backend | Should the unauthenticated `/api/medical-report/retrieve` and `/plan` be protected or retired once the screen uses this endpoint? | Yes, protect them; they are already in the route-guard baseline. |
 | Q6 | Backend | Keep or remove the unused `ai/` adapter layer and its non-existent `/medical-prediction/*` paths? | Decide separately; this contract does not depend on it. |
-| Q7 | Cyber | Health inputs are sent to the AI service in plain JSON over `AI_BASE_URL`. Is HTTPS and service-to-service auth required in production? Nothing is stored by this endpoint. | Yes, HTTPS plus a service token, as a backend follow-up. |
+| Q7 | Cyber | Health inputs are sent to the AI service in plain JSON over `AI_BASE_URL`. Is HTTPS and service-to-service auth required in production? Nothing is stored by this endpoint. | Cyber: yes, both, before production if the AI service runs on another host. Tracked as a separate ticket that fixes the shared fetch path (it also affects `/api/medical-report`); it does not block this PR. |
 | Q8 | Mobile | Are 15 s for the client timeout and 8 s for the model right on mobile networks? | Start with these; tune from `explainability.durationMs`. |
 
 ## Sign-off
@@ -256,5 +278,5 @@ No database changes, migrations or new secrets are needed.
 - `services/aiAssessment/featureMapper.js` — inputs to model features
 - `services/aiAssessment/normaliser.js` — model output to contract
 - `services/aiAssessment/gateway.js` — timeout, circuit breaker, fallback, metrics
-- `test/unit/aiAssessmentContract.test.js`, `aiAssessmentGateway.test.js`, `aiAssessmentRoutes.test.js` — 46 tests
+- `test/unit/aiAssessmentContract.test.js`, `aiAssessmentGateway.test.js`, `aiAssessmentRoutes.test.js` — 52 tests
 - `index.yaml` — OpenAPI paths and schemas under the `AIAssessment` tag

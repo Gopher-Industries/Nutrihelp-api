@@ -13,13 +13,15 @@
           "label": "Overweight",
           "modelLabel": "Overweight_Level_II",
           "confidence": 0.84,
-          "agreesWithBmi": true
+          "agreesWithBmi": true,
+          "source": "ai_model"
         },
         "diabetes": {
           "positive": true,
-          "riskLevel": null,
-          "probability": null,
-          "confidence": 0.78
+          "riskLevel": "high",
+          "probability": 0.78,
+          "confidence": 0.78,
+          "source": "ai_model"
         }
       },
       "model": {
@@ -34,9 +36,7 @@
         "circuitOpen": false,
         "durationMs": 412,
         "confidenceThreshold": 0.6,
-        "warnings": [
-          "probability_unavailable"
-        ],
+        "warnings": [],
         "generatedAt": "2026-11-19T05:30:00.000Z",
         "contractVersion": "v1"
       },

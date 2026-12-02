@@ -36,6 +36,12 @@ const ENUMS = Object.freeze({
   transport: ['car', 'public_transport', 'motorbike', 'bicycle', 'walking'],
   predictionStatus: ['available', 'unavailable'],
   predictionSource: ['ai_model', 'fallback_estimate'],
+  // Where one prediction (weight category or diabetes) came from:
+  //   ai_model            the trained model
+  //   ai_service_estimate the AI service's rule-based estimate (a model failed)
+  //   backend_bmi         computed by the backend from height and weight
+  //   unlabelled          the AI service did not say (treated as uncertain)
+  predictionItemSource: ['ai_model', 'ai_service_estimate', 'backend_bmi', 'unlabelled'],
   diabetesRiskLevel: ['low', 'moderate', 'high'],
   weightCategory: [
     'underweight',
@@ -55,6 +61,9 @@ const ENUMS = Object.freeze({
     'diabetes_prediction_missing',
     'weight_prediction_missing',
     'model_disagrees_with_bmi',
+    'model_empty_report',
+    'ai_service_estimate',
+    'source_unlabelled',
   ],
   screenState: ['ready', 'uncertain', 'fallback', 'invalid_input', 'needs_login', 'rate_limited', 'error'],
 });

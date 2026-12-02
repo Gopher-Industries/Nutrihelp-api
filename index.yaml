@@ -4588,14 +4588,31 @@ components:
                     modelLabel: { type: string, nullable: true }
                     confidence: { type: number, nullable: true, minimum: 0, maximum: 1 }
                     agreesWithBmi: { type: boolean, nullable: true }
+                    source:
+                      type: string
+                      enum: [ai_model, ai_service_estimate, backend_bmi, unlabelled]
+                      description: Where this prediction came from. ai_service_estimate is the AI service's rule-based estimate; unlabelled means the AI service did not say.
                 diabetes:
                   type: object
                   nullable: true
                   properties:
                     positive: { type: boolean, nullable: true }
                     riskLevel: { type: string, nullable: true, enum: [low, moderate, high] }
-                    probability: { type: number, nullable: true, minimum: 0, maximum: 1 }
-                    confidence: { type: number, nullable: true, minimum: 0, maximum: 1 }
+                    probability:
+                      type: number
+                      nullable: true
+                      minimum: 0
+                      maximum: 1
+                      description: Model score for the positive (diabetes) class.
+                    confidence:
+                      type: number
+                      nullable: true
+                      minimum: 0
+                      maximum: 1
+                      description: Confidence in the result shown. For a negative result this is 1 - probability.
+                    source:
+                      type: string
+                      enum: [ai_model, ai_service_estimate, backend_bmi, unlabelled]
             model:
               type: object
               nullable: true
@@ -4614,7 +4631,9 @@ components:
                 confidenceThreshold: { type: number }
                 warnings:
                   type: array
-                  items: { type: string }
+                  items:
+                    type: string
+                    enum: [model_timeout, model_unreachable, model_bad_response, model_empty_report, circuit_open, low_confidence, probability_unavailable, diabetes_prediction_missing, weight_prediction_missing, model_disagrees_with_bmi, ai_service_estimate, source_unlabelled]
                 generatedAt: { type: string, format: date-time }
                 contractVersion: { type: string, example: v1 }
             disclaimer: { type: string }

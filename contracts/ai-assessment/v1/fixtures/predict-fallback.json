@@ -13,7 +13,8 @@
           "label": "Overweight",
           "modelLabel": null,
           "confidence": null,
-          "agreesWithBmi": null
+          "agreesWithBmi": null,
+          "source": "backend_bmi"
         },
         "diabetes": null
       },
