@@ -321,11 +321,11 @@
         "bmi": 29,
         "obesity_prediction": {
           "obesity_level": "Overweight_Level_I",
-          "confidence": 80
+          "confidence": null
         },
         "diabetes_prediction": {
           "diabetes": true,
-          "confidence": 75
+          "confidence": null
         }
       }
     ],

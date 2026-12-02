@@ -1,14 +1,117 @@
 const { ServiceError } = require('./serviceError');
 
+/*
+ * Explicit encoding for the NutriHelp-AI medical-report model
+ * (POST {AI_BASE_URL}/retrieve, defined in NutriHelp-AI as
+ * /ai-model/medical-report/retrieve).
+ *
+ * Every field is mapped on its own, because the model mixes encodings:
+ *
+ *   Gender                          1 male, 2 female
+ *   family_history_with_overweight  "yes" / "no"  (string)
+ *   SCC                             "yes" / "no"  (string)
+ *   FAVC, SMOKE                     1 / 0         (integer)
+ *   CAEC                            0 never, 1 sometimes, 2 frequently, 3 always
+ *   CALC                            0 never, 1 sometimes, 2 frequently
+ *                                   (the model has no code for "always"; it is
+ *                                   sent as 2, the highest level the model knows)
+ *   MTRANS                          Automobile | Motorbike | Bike |
+ *                                   Public_Transportation | Walking
+ *   Age, Height (m), Weight (kg),
+ *   FCVC, NCP, CH2O, FAF, TUE       numbers
+ *
+ * Callers may send friendly values ("female", true, "Sometimes", "bus"); they
+ * are converted here. A value that cannot be mapped is rejected with a 400
+ * instead of being guessed. Fields the model does not use are not sent.
+ */
+
+const lower = (value) => String(value).trim().toLowerCase();
+
+const YES_VALUES = new Set(['yes', 'y', 'true', '1']);
+const NO_VALUES = new Set(['no', 'n', 'false', '0']);
+
+function toBool(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : undefined;
+  if (value === null || value === undefined) return undefined;
+  const s = lower(value);
+  if (YES_VALUES.has(s)) return true;
+  if (NO_VALUES.has(s)) return false;
+  return undefined;
+}
+
+const GENDER_CODES = { male: 1, m: 1, '1': 1, female: 2, f: 2, '2': 2 };
+
+const CAEC_CODES = { never: 0, no: 0, '0': 0, sometimes: 1, '1': 1, frequently: 2, '2': 2, always: 3, '3': 3 };
+
+// The model defines no "always" for alcohol, so it collapses to "frequently".
+const CALC_CODES = { never: 0, no: 0, '0': 0, sometimes: 1, '1': 1, frequently: 2, '2': 2, always: 2, '3': 2 };
+
+const MTRANS_VALUES = {
+  automobile: 'Automobile',
+  car: 'Automobile',
+  motorbike: 'Motorbike',
+  bike: 'Bike',
+  bicycle: 'Bike',
+  public_transportation: 'Public_Transportation',
+  public_transport: 'Public_Transportation',
+  bus: 'Public_Transportation',
+  walking: 'Walking',
+  walk: 'Walking',
+};
+
+const NUMERIC_FIELDS = ['Age', 'Height', 'Weight', 'FCVC', 'NCP', 'CH2O', 'FAF', 'TUE'];
+
+const fromTable = (table) => (value) => table[lower(value)];
+const yesNoString = (value) => {
+  const b = toBool(value);
+  return b === undefined ? undefined : b ? 'yes' : 'no';
+};
+const zeroOneInt = (value) => {
+  const b = toBool(value);
+  return b === undefined ? undefined : b ? 1 : 0;
+};
+const toNumber = (value) => {
+  if (value === null || value === '' || typeof value === 'boolean') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+};
+
+const FIELD_ENCODERS = {
+  Gender: fromTable(GENDER_CODES),
+  family_history_with_overweight: yesNoString,
+  SCC: yesNoString,
+  FAVC: zeroOneInt,
+  SMOKE: zeroOneInt,
+  CAEC: fromTable(CAEC_CODES),
+  CALC: fromTable(CALC_CODES),
+  MTRANS: fromTable(MTRANS_VALUES),
+  ...Object.fromEntries(NUMERIC_FIELDS.map((field) => [field, toNumber])),
+};
+
+const MODEL_FIELDS = Object.keys(FIELD_ENCODERS);
+
+/**
+ * @param {object} data survey values, friendly or already encoded
+ * @returns {object} exactly the JSON body the Python model expects
+ * @throws {ServiceError} 400 when a model field holds a value that cannot be mapped
+ */
 function encodeMedicalSurvey(data) {
-  // Mappings expected by test/medicalPredictionService.test.js
-  const maps = { 'male': 1, 'female': 0, 'yes': 1, 'no': 0, 'true': 1, 'false': 0, 'bus': 'Public_Transportation', 'Yes': 'yes' };
   const encoded = {};
-  for (let k in data) {
-    let val = data[k];
-    if (maps[val] !== undefined) val = maps[val];
-    if (!isNaN(val) && typeof val === 'string' && val.trim() !== '') val = Number(val);
-    encoded[k] = val;
+  const invalid = [];
+  for (const field of MODEL_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(data, field)) continue;
+    const raw = data[field];
+    if (raw === undefined) continue;
+    const value = FIELD_ENCODERS[field](raw);
+    if (value === undefined) invalid.push(field);
+    else encoded[field] = value;
+  }
+  if (invalid.length) {
+    throw new ServiceError(400, 'Invalid medical survey', {
+      detail: `Unsupported value for: ${invalid.join(', ')}`,
+      fields: invalid,
+    });
   }
   return encoded;
 }
@@ -22,18 +125,36 @@ function parseJson(text) {
   }
 }
 
+function isUsableReport(report) {
+  if (!report || typeof report !== 'object') return false;
+  const item = Array.isArray(report) ? report[0] : report;
+  if (!item || typeof item !== 'object') return false;
+  return Boolean(
+    item.obesity_prediction || item.obesityPrediction || item.diabetes_prediction || item.diabetesPrediction
+  );
+}
+
 function normalizeReportPayload(payload) {
   const body = payload?.data || payload || {};
   const medicalReport = body.medical_report || body.medicalReport || body.report || null;
 
-  if (!medicalReport || typeof medicalReport !== 'object') {
+  // An empty report ({} or a report with neither prediction) is not a result.
+  if (!isUsableReport(medicalReport)) {
     return null;
   }
 
-  return {
+  const normalized = {
     survey_id: body.survey_id ?? body.surveyId ?? null,
     medical_report: medicalReport
   };
+
+  // Preserve model metadata so callers can show which model produced the result.
+  const modelVersion = body.model_version ?? body.modelVersion;
+  const modelName = body.model_name ?? body.modelName;
+  if (modelVersion !== undefined && modelVersion !== null) normalized.model_version = String(modelVersion);
+  if (modelName !== undefined && modelName !== null) normalized.model_name = String(modelName);
+
+  return normalized;
 }
 
 function classifyBmi(bmi) {
@@ -75,9 +196,10 @@ function buildLocalReport(encoded) {
       bmi,
       obesity_prediction: {
         obesity_level: obesityLevel,
-        confidence: bmi ? 0.78 : 0.4
+        confidence: bmi ? 0.78 : 0.4,
+        source: 'backend_estimate'
       },
-      diabetes_prediction: estimateDiabetesRisk(encoded, bmi || 0)
+      diabetes_prediction: { ...estimateDiabetesRisk(encoded, bmi || 0), source: 'backend_estimate' }
     }
   };
 }
@@ -151,4 +273,10 @@ class MedicalPredictionService {
 
 const medicalPredictionService = new MedicalPredictionService();
 
-module.exports = { MedicalPredictionService, medicalPredictionService, encodeMedicalSurvey };
+module.exports = {
+  MedicalPredictionService,
+  medicalPredictionService,
+  encodeMedicalSurvey,
+  normalizeReportPayload,
+  MODEL_FIELDS
+};

@@ -76,6 +76,7 @@ export default function HealthAssessmentPage() {
   const [errors, setErrors] = useState({});
   const [consent, setConsent] = useState(false);
   const [save, setSave] = useState(true);
+  const [externalAiSummary, setExternalAiSummary] = useState(true);
   const [submitError, setSubmitError] = useState(null);
   const [submitMessage, setSubmitMessage] = useState(0);
   const [assessment, setAssessment] = useState(null);
@@ -173,7 +174,7 @@ export default function HealthAssessmentPage() {
       const payload = Object.fromEntries(
         Object.entries(answers).filter(([, v]) => v !== null && v !== undefined && v !== '')
       );
-      const result = await HealthAssessmentService.submit(payload, { save });
+      const result = await HealthAssessmentService.submit(payload, { save, externalAiSummary });
       setAssessment(result);
       if (result.persisted) setLatest(result);
       clearDraft();
@@ -288,6 +289,18 @@ export default function HealthAssessmentPage() {
               <label className="ha-check">
                 <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
                 <span>Save my result so I can track progress over time.</span>
+              </label>
+              <label className="ha-check">
+                <input
+                  type="checkbox"
+                  checked={externalAiSummary}
+                  onChange={(e) => setExternalAiSummary(e.target.checked)}
+                />
+                <span>
+                  Write my summary with an external AI provider. An anonymised summary of my results (age band, goal,
+                  BMI, diabetes screening level and scores, with no name or contact details) is sent to the provider to
+                  write the text, even if I don&apos;t save my result. Untick to get a standard summary instead.
+                </span>
               </label>
             </div>
 

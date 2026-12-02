@@ -43,7 +43,7 @@ services/healthAssessmentService.js        orchestration
 services/healthAssessment/
   questionnaire.js     single source of truth for questions (UI, validation, AI mapping)
   scoringEngine.js     pure, deterministic scoring
-  aiInsights.js        NutriHelp AI model + LLM narrative, each with fallback
+  aiInsights.js        AI model check via the FE-06 gateway + LLM narrative, each with fallback
 repositories/healthAssessmentRepository.js encrypted persistence, scoped by user
 database/migrations/005_create_health_assessments.sql
 ```
@@ -62,8 +62,12 @@ database/migrations/005_create_health_assessments.sql
 
 ### Reliability
 
-- **AI model down?** The assessment still completes from the rules engine and the screen says so. The model call has an 8 s timeout.
-- **No LLM key or LLM fails?** A deterministic summary is written instead (Groq first, then Gemini, 12 s timeout each).
+- **One prediction path (FE-06).** FE-04 does not call the AI model directly. It sends its answers, converted to FE-06 contract inputs (`toContractInputs`), to the FE-06 prediction gateway in-process (`services/aiAssessment/gateway.js`), the same code behind `POST /api/ai-assessment/predict`. Both screens therefore share one feature encoding, one meaning for confidence and probability, the same source labels, fallback, circuit breaker and metrics. FE-04 only adds its own checks of whether the model agrees with its scoring engine.
+- **AI model down?** The assessment still completes from the rules engine and the screen says so. Timeout and circuit breaker are the FE-06 gateway's (`AI_ASSESSMENT_MODEL_TIMEOUT_MS`, 8 s).
+- **Unknown model answers stay unknown.** If the model's diabetes answer can't be read, it is shown as "Unclear", never as a negative, and the 4-week plan uses the scoring engine's diabetes result instead.
+- **No LLM key or LLM fails?** A deterministic summary is written instead (Groq first, then Gemini if `HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true`, 12 s timeout each).
+- **AI service returns its own estimate?** The NutriHelp-AI service can answer 200 with a rule-based estimate when one of its models fails. Each prediction carries a `source` (`ai_model`, `ai_service_estimate` or `unlabelled`) and the screen labels anything that is not model output. An empty `medical_report` is treated as "model unavailable", never as a result.
+- **Confidence.** Model scores are 0-1. For diabetes the score is the probability of the positive class, so the confidence shown is for the result displayed (a negative with score 0.10 shows 90%). A genuine 0 is kept; a missing confidence is `null`, including in the 4-week plan request. No confidence is invented.
 - **Database down?** The user still gets the result (HTTP 200, `persisted: false`, with a message) instead of losing it.
 
 ### Security and privacy
@@ -71,20 +75,24 @@ database/migrations/005_create_health_assessments.sql
 - All endpoints except `/questions` use `authenticateToken`. The user id always comes from the token, never the request body. `npm run check:route-guards` passes.
 - Every read and delete is scoped by `user_id`, so ids cannot be guessed to reach another user's data (IDOR).
 - Answers and results are stored as AES-256-GCM ciphertext via `encryptionService` (CS-17). Plain columns hold only score, band and risk level. RLS is enabled on the table.
-- No question accepts free text, so nothing the user types can reach the LLM prompt (no prompt injection surface). The prompt contains scores only, no identifiers.
+- No question accepts free text, so nothing the user types can reach the LLM prompt (no prompt injection surface).
+- **What is sent to the external LLM (Groq / Gemini).** No identifiers (no name, email, user id or exact age, height or weight) and no free text. It is still health information: age band (e.g. "30s"), primary goal, BMI and BMI category, diabetes screening level, the six domain scores, the overall score and band, the titles of the top three risks and top three actions, and the daily calorie and water targets (`buildNarrativeFacts` in `aiInsights.js`).
+- **Consent.** The intro screen has a separate, pre-ticked choice explaining that an anonymised summary is sent to an external AI provider to write the text, even when the result is not saved. Unticking it (`externalAiSummary: false`) means nothing is sent to any LLM and a template summary is used. Whether this should be opt-in instead is an open question for Cyber Security.
+- **Provider terms.** Gemini's unpaid tier allows Google to use submitted content (and human reviewers to read it) to improve its products; the paid tier does not. Gemini is therefore only used when `HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true` confirms a paid key. Groq's data processing terms prohibit training on customer data and it does not retain inference data by default (Zero Data Retention can be enabled in its console). Re-check both against current terms before go-live.
+- **NutriHelp-AI model call.** Raw age, height, weight, smoking and alcohol answers are sent to `AI_BASE_URL`. Today that call is plain HTTP with no service token (same as `/api/medical-report`). Cyber recommends HTTPS plus a service token before production if the AI service runs on another host; tracked as a separate ticket for the shared fetch path.
 - Internal errors are never returned to the client.
 
 ## Setup
 
-1. Run `database/migrations/005_create_health_assessments.sql` in the Supabase SQL editor.
+1. Run `database/migrations/005_create_health_assessments.sql` in the Supabase SQL editor. It requires `public.users.user_id` and fails with an error if it is missing, so the `ON DELETE CASCADE` foreign key is always created.
 2. Make sure `ENCRYPTION_KEY` is set (already required by CS-17).
-3. Optional: `GROQ_API_KEY` or `GEMINI_API_KEY` for the AI summary, and `AI_BASE_URL` for the NutriHelp AI model. Optional tuning: `HEALTH_ASSESSMENT_SUBMIT_LIMIT`, `HEALTH_ASSESSMENT_MODEL_TIMEOUT_MS`, `HEALTH_ASSESSMENT_NARRATIVE_TIMEOUT_MS`.
+3. Optional: `GROQ_API_KEY`, or `GEMINI_API_KEY` with `HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true` (paid key only), for the AI summary, and `AI_BASE_URL` for the NutriHelp AI model. `AI_BASE_URL` must include the `/ai-model/medical-report` prefix; the backend posts to `{AI_BASE_URL}/retrieve`. Optional tuning: `HEALTH_ASSESSMENT_SUBMIT_LIMIT`, `HEALTH_ASSESSMENT_NARRATIVE_TIMEOUT_MS`, and the FE-06 `AI_ASSESSMENT_*` settings for the model call.
 
 ## Frontend integration
 
 Files: `src/api/healthAssessment.js` and `src/pages/HealthAssessment/`. No new dependencies; it uses React and the shared axios client (`src/api/client.js`).
 
-Copy both into the NutriHelp web app and add a route:
+These files are kept here as the reference implementation for review. They are not served by the API; the screen goes live once it is added to the NutriHelp web repo (separate PR there). Copy both into the NutriHelp web app and add a route:
 
 ```jsx
 import HealthAssessment from './pages/HealthAssessment';
@@ -100,4 +108,4 @@ The service sends `Authorization: Bearer <token>` from local or session storage 
 npx mocha test/unit/healthAssessment.test.js test/unit/healthAssessmentRoutes.test.js --exit
 ```
 
-37 tests covering the questionnaire, validator, every formula, risk and recommendation rules, AI fallback paths, persistence failure, history, ownership (404), auth on every endpoint, and plan generation. They run without a database, AI server or API key, and sit in `test/unit` so they run in the blocking CI job.
+Tests covering the questionnaire, validator, every formula, risk and recommendation rules, AI fallback paths, persistence failure, history, ownership (404), auth on every endpoint, and plan generation. They run without a database, AI server or API key, and sit in `test/unit` so they run in the blocking CI job.

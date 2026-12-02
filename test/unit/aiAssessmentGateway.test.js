@@ -45,9 +45,9 @@ describe('FE-06 AI assessment gateway', () => {
     it('maps plain-unit inputs onto every model feature', () => {
       const f = toModelFeatures(inputs());
       expect(f).to.deep.equal({
-        Gender: 'male', Age: 45, Height: 1.78, Weight: 92, family_history_with_overweight: 'yes',
-        FAVC: 'yes', FCVC: 2, NCP: 3, CAEC: 'Frequently', SMOKE: 'no', CH2O: 2, SCC: 'no',
-        FAF: 1, TUE: 1, CALC: 'Frequently', MTRANS: 'Automobile',
+        Gender: 1, Age: 45, Height: 1.78, Weight: 92, family_history_with_overweight: 'yes',
+        FAVC: 1, FCVC: 2, NCP: 3, CAEC: 2, SMOKE: 0, CH2O: 2, SCC: 'no',
+        FAF: 1, TUE: 1, CALC: 2, MTRANS: 'Automobile',
       });
     });
 
@@ -98,10 +98,16 @@ describe('FE-06 AI assessment gateway', () => {
       expect(out.prediction.bmi).to.equal(29);
       expect(out.prediction.weightCategory).to.deep.equal({
         code: 'obese_1', label: 'Obesity class I', modelLabel: 'Obesity_Type_I', confidence: 0.798, agreesWithBmi: false,
+        source: 'unlabelled',
       });
-      expect(out.prediction.diabetes).to.deep.equal({ positive: true, riskLevel: null, probability: null, confidence: 0.81 });
-      expect(out.prediction.uncertain).to.equal(false);
-      expect(out.warnings).to.include.members(['model_disagrees_with_bmi', 'probability_unavailable']);
+      // The score is P(positive); for a positive result that is also the confidence.
+      expect(out.prediction.diabetes).to.deep.equal({
+        positive: true, riskLevel: 'high', probability: 0.81, confidence: 0.81, source: 'unlabelled',
+      });
+      // Today's AI service does not label its source, so the result is flagged.
+      expect(out.prediction.uncertain).to.equal(true);
+      expect(out.warnings).to.include.members(['model_disagrees_with_bmi', 'source_unlabelled']);
+      expect(out.warnings).to.not.include('probability_unavailable');
       expect(out.model).to.deep.equal({ name: 'nutrihelp-medical-report', version: 'unversioned' });
     });
 
@@ -197,6 +203,132 @@ describe('FE-06 AI assessment gateway', () => {
       expect(called).to.equal(false);
       expect(data.explainability).to.include({ circuitOpen: true, fallbackUsed: true });
       assertContract(data);
+    });
+  });
+
+  describe('review fixes (AI team)', () => {
+    const { MedicalPredictionService } = require('../../services/medicalPredictionService');
+    const report = (medicalReport, extra = {}) => ({ ...extra, medical_report: medicalReport });
+
+    it('posts exactly the JSON the Python model expects', async () => {
+      let sent;
+      const fetchStub = async (url, init) => {
+        sent = { url, body: JSON.parse(init.body) };
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(report({
+            obesity_prediction: { obesity_level: 'Overweight_Level_I', confidence: 0.9, source: 'model' },
+            diabetes_prediction: { diabetes: false, confidence: 0.1, source: 'model' },
+          })),
+        };
+      };
+      const service = new MedicalPredictionService();
+      const gateway = createGateway({
+        predictionService: { predict: (f, o) => service.predict(f, { ...o, aiBaseUrl: 'http://ai.test/ai-model/medical-report' }) },
+        fetch: fetchStub,
+        monitor: fakeMonitor(),
+        thresholds: THRESHOLDS,
+      });
+      const female = { ...inputs(), sex: 'female', snackingFrequency: 'always', alcoholFrequency: 'always', smoker: true, monitorsCalories: true };
+      const data = await gateway.predict(female);
+
+      expect(sent.url).to.equal('http://ai.test/ai-model/medical-report/retrieve');
+      expect(sent.body).to.deep.equal({
+        Gender: 2, Age: 45, Height: 1.78, Weight: 92, family_history_with_overweight: 'yes',
+        FAVC: 1, FCVC: 2, NCP: 3, CAEC: 3, SMOKE: 1, CH2O: 2, SCC: 'yes',
+        FAF: 1, TUE: 1, CALC: 2, MTRANS: 'Automobile',
+      });
+      assertContract(data);
+      expect(data.prediction.source).to.equal('ai_model');
+    });
+
+    it('reports confidence in the result shown: a negative with score 0.10 is 0.90, not 0.10', () => {
+      const out = normaliser.normaliseModelPayload(
+        report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'model' }, diabetes_prediction: { diabetes: false, confidence: 0.1, source: 'model' } }),
+        inputs(),
+        THRESHOLDS
+      );
+      expect(out.prediction.diabetes).to.deep.equal({
+        positive: false, riskLevel: 'low', probability: 0.1, confidence: 0.9, source: 'ai_model',
+      });
+      expect(out.prediction.uncertain).to.equal(false);
+    });
+
+    it('keeps a genuine 0 confidence and uses null when confidence is missing', () => {
+      const zero = normaliser.normaliseModelPayload(
+        report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0, source: 'model' } }),
+        inputs(),
+        THRESHOLDS
+      );
+      expect(zero.prediction.weightCategory.confidence).to.equal(0);
+      expect(zero.warnings).to.include('low_confidence');
+
+      const missing = normaliser.normaliseModelPayload(
+        report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', source: 'model' } }),
+        inputs(),
+        THRESHOLDS
+      );
+      expect(missing.prediction.weightCategory.confidence).to.equal(null);
+      expect(missing.prediction.uncertain).to.equal(true);
+    });
+
+    it('labels the AI service\'s rule-based estimate per prediction', () => {
+      const out = normaliser.normaliseModelPayload(
+        report({
+          obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'model' },
+          diabetes_prediction: { diabetes: true, confidence: 0.7, source: 'rule_based' },
+        }),
+        inputs(),
+        THRESHOLDS
+      );
+      expect(out.prediction.weightCategory.source).to.equal('ai_model');
+      expect(out.prediction.diabetes.source).to.equal('ai_service_estimate');
+      expect(out.prediction.source).to.equal('ai_model');
+      expect(out.prediction.uncertain).to.equal(true);
+      expect(out.warnings).to.include('ai_service_estimate');
+
+      const allEstimates = normaliser.normaliseModelPayload(
+        report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'fallback' } }),
+        inputs(),
+        THRESHOLDS
+      );
+      expect(allEstimates.prediction.source).to.equal('fallback_estimate');
+    });
+
+    it('treats an empty report as no result', async () => {
+      expect(normaliser.normaliseModelPayload(report({}), inputs(), THRESHOLDS)).to.equal(null);
+      expect(normaliser.normaliseModelPayload(report([{}]), inputs(), THRESHOLDS)).to.equal(null);
+
+      const fromBody = await gatewayWith(async () => ({ body: report({ bmi: 29 }) })).predict(inputs());
+      assertContract(fromBody);
+      expect(fromBody.prediction.status).to.equal('unavailable');
+      expect(fromBody.explainability.warnings).to.deep.equal(['model_empty_report']);
+
+      // MedicalPredictionService raises a 400 for an empty report on the live path.
+      const fromService = await gatewayWith(async () => {
+        throw new ServiceError(400, 'AI retrieve error', { detail: 'AI response did not include a medical_report' });
+      }).predict(inputs());
+      assertContract(fromService);
+      expect(fromService.explainability.warnings).to.deep.equal(['model_empty_report']);
+    });
+
+    it('keeps an unreadable diabetes flag unknown even when a score is sent', () => {
+      const out = normaliser.normaliseModelPayload(
+        report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'model' }, diabetes_prediction: { diabetes: 'maybe', confidence: 0.7, source: 'model' } }),
+        inputs(),
+        THRESHOLDS
+      );
+      expect(out.prediction.diabetes.positive).to.equal(null);
+      expect(out.prediction.diabetes.confidence).to.equal(null);
+      expect(out.prediction.diabetes.probability).to.equal(0.7);
+    });
+
+    it('carries model_version through from the AI service', async () => {
+      const data = await gatewayWith(async () => ({
+        body: report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'model' } }, { model_version: '2026.12.1' }),
+      }), { monitor: fakeMonitor() }).predict(inputs());
+      expect(data.model.version).to.equal('2026.12.1');
     });
   });
 });

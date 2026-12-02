@@ -51,6 +51,9 @@ const submissionSchema = Joi.object({
     'any.required': 'You must agree to the assessment terms before submitting.',
   }),
   save: Joi.boolean().default(true),
+  // Whether an anonymised summary may be sent to an external AI provider
+  // (Groq / Gemini) to write the narrative. Separate from saving.
+  externalAiSummary: Joi.boolean().default(true),
 }).options({ stripUnknown: true });
 
 /**

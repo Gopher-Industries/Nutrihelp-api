@@ -12,7 +12,7 @@
  * model served by the NutriHelp AI service (UCI "Estimation of obesity levels
  * based on eating habits and physical condition"). `aiKey` records which model
  * feature a question feeds so the payload for /ai-model/medical-report can be
- * built mechanically (see toAiSurvey below).
+ * built mechanically (see toContractInputs below).
  *
  * No question accepts free text. That is intentional: answers flow into an LLM
  * prompt for the narrative summary, and closed answers remove the prompt
@@ -349,31 +349,52 @@ function getQuestionnaire() {
   };
 }
 
-const yesNo = (value) => (value ? 'yes' : 'no');
+// FE-04 answers are banded; the FE-06 contract takes plain units. Each band
+// maps to a value inside it, which the FE-06 feature mapper bands back to the
+// same model code (see test "maps answers onto the FE-06 contract inputs").
+const SNACK_OR_ALCOHOL_TO_FREQUENCY = { no: 'never', Sometimes: 'sometimes', Frequently: 'frequently', Always: 'always' };
+const VEGETABLES_TO_FREQUENCY = { 1: 'rarely', 2: 'sometimes', 3: 'always' };
+const WATER_BAND_TO_LITRES = { 1: 0.75, 2: 1.5, 3: 2.5 };
+const ACTIVITY_BAND_TO_DAYS = { 0: 0, 1: 2, 2: 4, 3: 5 };
+const SCREEN_BAND_TO_HOURS = { 0: 1, 1: 4, 2: 6 };
+const TRANSPORT_TO_CONTRACT = {
+  Automobile: 'car',
+  Public_Transportation: 'public_transport',
+  Motorbike: 'motorbike',
+  Bike: 'bicycle',
+  Walking: 'walking',
+};
 
 /**
- * Map validated answers onto the feature names used by the NutriHelp AI
- * medical-report model. Height is sent in metres, as the model expects.
+ * Map validated FE-04 answers onto FE-06 contract inputs
+ * (POST /api/ai-assessment/predict). FE-04 calls the FE-06 gateway with
+ * these, so both screens use the same model encoding and meanings.
  */
-function toAiSurvey(answers) {
-  return {
-    Gender: answers.gender,
-    Age: answers.age,
-    Height: Number((answers.heightCm / 100).toFixed(3)),
-    Weight: answers.weightKg,
-    family_history_with_overweight: yesNo(answers.familyHistoryOverweight),
-    FAVC: yesNo(answers.highCalorieFoods),
-    FCVC: answers.vegetableFrequency,
-    NCP: answers.mainMeals,
-    CAEC: answers.snacking,
-    SMOKE: yesNo(answers.smoker),
-    CH2O: answers.waterIntake,
-    SCC: yesNo(answers.monitorsCalories),
-    FAF: answers.activityFrequency,
-    TUE: answers.screenTime,
-    CALC: answers.alcohol,
-    MTRANS: answers.transport,
+function toContractInputs(answers) {
+  const inputs = {
+    sex: answers.gender,
+    ageYears: answers.age,
+    heightCm: answers.heightCm,
+    weightKg: answers.weightKg,
+    familyHistoryOverweight: Boolean(answers.familyHistoryOverweight),
+    smoker: Boolean(answers.smoker),
+    vegetableFrequency: VEGETABLES_TO_FREQUENCY[answers.vegetableFrequency],
+    mainMealsPerDay: answers.mainMeals,
+    snackingFrequency: SNACK_OR_ALCOHOL_TO_FREQUENCY[answers.snacking],
+    highCalorieFoods: Boolean(answers.highCalorieFoods),
+    waterLitresPerDay: WATER_BAND_TO_LITRES[answers.waterIntake],
+    monitorsCalories: Boolean(answers.monitorsCalories),
+    activityDaysPerWeek: ACTIVITY_BAND_TO_DAYS[answers.activityFrequency],
+    screenTimeHoursPerDay: SCREEN_BAND_TO_HOURS[answers.screenTime],
+    alcoholFrequency: SNACK_OR_ALCOHOL_TO_FREQUENCY[answers.alcohol],
+    transport: TRANSPORT_TO_CONTRACT[answers.transport],
   };
+  // Optional inputs the proposed Type 2 Diabetes model may use.
+  if (answers.waistCm) inputs.waistCm = answers.waistCm;
+  if (typeof answers.familyHistoryDiabetes === 'boolean') inputs.familyHistoryDiabetes = answers.familyHistoryDiabetes;
+  if (typeof answers.highBloodGlucose === 'boolean') inputs.highBloodGlucoseHistory = answers.highBloodGlucose;
+  if (typeof answers.bloodPressureMedication === 'boolean') inputs.bloodPressureMedication = answers.bloodPressureMedication;
+  return inputs;
 }
 
 /**
@@ -399,6 +420,6 @@ module.exports = {
   QUESTIONS,
   QUESTION_BY_ID,
   getQuestionnaire,
-  toAiSurvey,
+  toContractInputs,
   toPlanSurvey,
 };

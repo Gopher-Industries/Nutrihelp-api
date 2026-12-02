@@ -27,7 +27,7 @@ const defaultMonitor = require('../aiServiceMonitor');
 const { MedicalPredictionService } = require('../medicalPredictionService');
 const { CONTRACT_VERSION, SERVICE_NAME, DISCLAIMER } = require('../../contracts/ai-assessment/v1');
 const { toModelFeatures } = require('./featureMapper');
-const { normaliseModelPayload, buildFallbackPrediction, readThresholds } = require('./normaliser');
+const { normaliseModelPayload, buildFallbackPrediction, readThresholds, extractReport } = require('./normaliser');
 
 const DEFAULT_TIMEOUT_MS = Number(process.env.AI_ASSESSMENT_MODEL_TIMEOUT_MS) || 8000;
 
@@ -120,8 +120,11 @@ function createGateway(overrides = {}) {
       const durationMs = now() - startedAt;
       monitor.record(SERVICE_NAME, { timedOut, error: error.message, fallbackUsed: true }, durationMs, { userId: context.userId });
       monitor.recordCircuit(SERVICE_NAME, false);
-      logger.warn('AI assessment model call failed; serving fallback', { timedOut, reason: error.message });
-      return fallback(inputs, startedAt, timedOut ? 'model_timeout' : 'model_unreachable', { timedOut });
+      // MedicalPredictionService raises a 400 when the AI answered 200 with an
+      // empty or missing medical_report; that is a bad answer, not an outage.
+      const emptyReport = !timedOut && error?.statusCode === 400 && /medical_report/i.test(String(error.details?.detail || ''));
+      logger.warn('AI assessment model call failed; serving fallback', { timedOut, emptyReport, reason: error.message });
+      return fallback(inputs, startedAt, timedOut ? 'model_timeout' : emptyReport ? 'model_empty_report' : 'model_unreachable', { timedOut });
     }
 
     const normalised = normaliseModelPayload(raw, inputs, thresholds);
@@ -130,7 +133,8 @@ function createGateway(overrides = {}) {
     if (!normalised) {
       monitor.record(SERVICE_NAME, { error: 'bad_response', fallbackUsed: true }, durationMs, { userId: context.userId });
       monitor.recordCircuit(SERVICE_NAME, false);
-      return fallback(inputs, startedAt, 'model_bad_response');
+      const report = extractReport(raw);
+      return fallback(inputs, startedAt, report ? 'model_empty_report' : 'model_bad_response');
     }
 
     monitor.record(SERVICE_NAME, { success: true }, durationMs, { userId: context.userId });
@@ -138,7 +142,7 @@ function createGateway(overrides = {}) {
     return payload({
       prediction: normalised.prediction,
       model: normalised.model,
-      source: 'ai_model',
+      source: normalised.prediction.source,
       warnings: normalised.warnings,
       startedAt,
     });

@@ -6,10 +6,15 @@
  * Two independent AI calls, each with its own timeout and fallback:
  *
  *  1. Model predictions: the NutriHelp medical-report model (obesity level and
- *     diabetes classification) via the existing MedicalPredictionService.
- *  2. Narrative: a short, personalised summary written by an LLM (Groq, then
- *     Gemini) from the computed scores only. No identifiers, and no free text
- *     from the user, ever reach the prompt.
+ *     diabetes classification) via the FE-06 prediction gateway, the single
+ *     agreed prediction path, so FE-04 and FE-06 give the same meanings.
+ *  2. Narrative: a short, personalised summary written by an external LLM
+ *     (Groq, then Gemini if a paid-tier key is confirmed). The prompt holds no
+ *     identifiers and no free text, but it IS health information: age band,
+ *     goal, BMI and BMI category, diabetes screening level, domain scores, the
+ *     top risk and action titles, and calorie and water targets (see
+ *     buildNarrativeFacts). It is only sent when the user agreed to an
+ *     external AI summary; otherwise a template summary is written locally.
  *
  * Neither call can fail the assessment. If the model is unreachable the result
  * says so (`available: false`) and the rules engine carries the assessment; if
@@ -19,11 +24,10 @@
  */
 
 const logger = require('../../utils/logger');
-const { MedicalPredictionService } = require('../medicalPredictionService');
-const { toAiSurvey } = require('./questionnaire');
+const { createGateway } = require('../aiAssessment/gateway');
+const { toContractInputs } = require('./questionnaire');
 const { DOMAIN_LABELS } = require('./scoringEngine');
 
-const MODEL_TIMEOUT_MS = Number(process.env.HEALTH_ASSESSMENT_MODEL_TIMEOUT_MS) || 8000;
 const NARRATIVE_TIMEOUT_MS = Number(process.env.HEALTH_ASSESSMENT_NARRATIVE_TIMEOUT_MS) || 12000;
 
 const OBESITY_LABELS = {
@@ -36,16 +40,6 @@ const OBESITY_LABELS = {
   Obesity_Type_III: 'Obesity (type III)',
 };
 
-const OBESITY_TO_BMI_KEY = {
-  Insufficient_Weight: 'underweight',
-  Normal_Weight: 'healthy',
-  Overweight_Level_I: 'overweight',
-  Overweight_Level_II: 'overweight',
-  Obesity_Type_I: 'obese_1',
-  Obesity_Type_II: 'obese_2',
-  Obesity_Type_III: 'obese_3',
-};
-
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -54,85 +48,122 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** Confidence may arrive as 0-1 or 0-100 depending on the model version. */
+/** 0-1 to a whole percentage; missing stays null, a genuine 0 stays 0. */
 function toPercent(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
   const n = Number(value);
-  if (!Number.isFinite(n)) return null;
-  return Math.round(n <= 1 ? n * 100 : n);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+  return Math.round((n <= 1 ? n : n / 100) * 100);
 }
 
-function isPositive(value) {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'number') return value > 0;
-  return ['true', 'yes', 'positive', 'detected', '1'].includes(String(value || '').trim().toLowerCase());
+// ---------------------------------------------------------------------------
+// Model predictions: one path, shared with FE-06
+// ---------------------------------------------------------------------------
+
+/**
+ * FE-04 does not call the AI model itself. It uses the FE-06 prediction
+ * gateway in-process (no extra HTTP hop), so both screens share one feature
+ * encoding, one meaning for confidence and probability, the same source
+ * labels, the same fallback and the same circuit breaker and metrics.
+ *
+ * This function only translates the FE-06 contract result into the shape
+ * the FE-04 results screen uses, and adds FE-04's agreement checks against
+ * its own scoring engine.
+ */
+const NOOP_MONITOR = { isCircuitOpen: () => false, record: () => {}, recordCircuit: () => {} };
+
+function resolveGateway(deps) {
+  if (deps.gateway) return deps.gateway;
+  if (deps.predictionService || deps.fetch) {
+    // Tests inject a prediction service / fetch; keep them off the shared monitor.
+    return createGateway({
+      predictionService: deps.predictionService,
+      fetch: deps.fetch,
+      monitor: deps.monitor || NOOP_MONITOR,
+    });
+  }
+  return defaultGateway();
 }
 
-function normaliseModelReport(report, engineResult) {
-  const obesity = report.obesity_prediction || report.obesityPrediction || {};
-  const diabetes = report.diabetes_prediction || report.diabetesPrediction || {};
-  const obesityLevel = obesity.obesity_level || obesity.obesityLevel || null;
+let sharedGateway;
+function defaultGateway() {
+  if (!sharedGateway) sharedGateway = createGateway();
+  return sharedGateway;
+}
+
+/**
+ * Translate an FE-06 contract `data` block into the FE-04 `ai.model` block.
+ * Unknown values stay unknown (null); nothing is turned into a negative.
+ */
+function fromContract(data, engineResult) {
+  const { prediction, model, explainability } = data;
+
+  if (!prediction || prediction.status !== 'available') {
+    return {
+      available: false,
+      source: 'rules_engine',
+      reason: 'AI model unavailable',
+      warnings: explainability?.warnings || [],
+    };
+  }
 
   const engineBmiKey = engineResult.body.bmiCategory.key;
-  const modelBmiKey = OBESITY_TO_BMI_KEY[obesityLevel];
+  const wc = prediction.weightCategory;
+  // A weight category computed by the backend from BMI is not a model result.
+  const obesity = wc && wc.source !== 'backend_bmi' && wc.modelLabel
+    ? {
+      level: wc.modelLabel,
+      label: OBESITY_LABELS[wc.modelLabel] || wc.label,
+      confidence: toPercent(wc.confidence),
+      source: wc.source,
+      agreesWithBmi: wc.code === engineBmiKey,
+    }
+    : null;
 
+  const d = prediction.diabetes;
+  const engineFlagsRisk = engineResult.diabetesRisk.level.key !== 'low';
+  const diabetes = d
+    ? {
+      positive: d.positive, // true | false | null (unknown is never shown as negative)
+      probability: toPercent(d.probability),
+      confidence: toPercent(d.confidence),
+      riskLevel: d.riskLevel,
+      source: d.source,
+      agreesWithScreening: typeof d.positive === 'boolean' ? d.positive === engineFlagsRisk : null,
+    }
+    : null;
+
+  if (!obesity && !diabetes) {
+    return { available: false, source: 'rules_engine', reason: 'AI model returned no usable prediction', warnings: explainability?.warnings || [] };
+  }
+
+  const sources = [obesity?.source, diabetes?.source].filter(Boolean);
   return {
-    obesity: obesityLevel
-      ? {
-        level: obesityLevel,
-        label: OBESITY_LABELS[obesityLevel] || obesityLevel.replace(/_/g, ' '),
-        confidence: toPercent(obesity.confidence),
-        agreesWithBmi: modelBmiKey ? modelBmiKey === engineBmiKey : null,
-      }
-      : null,
-    diabetes:
-      diabetes && diabetes.diabetes !== undefined
-        ? {
-          positive: isPositive(diabetes.diabetes),
-          confidence: toPercent(diabetes.confidence),
-          agreesWithScreening:
-            isPositive(diabetes.diabetes) === (engineResult.diabetesRisk.level.key !== 'low'),
-        }
-        : null,
+    available: true,
+    source: 'nutrihelp_ai_model',
+    model: 'NutriHelp medical-report model',
+    modelVersion: model && model.version && model.version !== 'unversioned' ? model.version : null,
+    includesEstimate: sources.some((source) => source !== 'ai_model') || (diabetes !== null && diabetes.positive === null),
+    uncertain: Boolean(prediction.uncertain),
+    warnings: explainability?.warnings || [],
+    contractVersion: explainability?.contractVersion || null,
+    obesity,
+    diabetes,
   };
 }
 
 /**
- * Ask the NutriHelp AI model for predictions.
- * An injected fetch is always used so the prediction service raises on failure
- * instead of silently returning its local estimate; that lets us report the
- * true source to the user.
+ * Ask the NutriHelp AI model for predictions through the FE-06 gateway.
+ * Never throws: a gateway problem becomes `available: false`.
  */
 async function getModelPredictions(answers, engineResult, deps = {}) {
-  const service = deps.predictionService || new MedicalPredictionService();
-  const baseFetch = deps.fetch || global.fetch;
-
-  if (typeof baseFetch !== 'function') {
-    return { available: false, source: 'rules_engine', reason: 'fetch unavailable' };
-  }
-
-  const timedFetch = (url, init = {}) =>
-    baseFetch(url, { ...init, signal: AbortSignal.timeout(MODEL_TIMEOUT_MS) });
-
   try {
-    const result = await withTimeout(
-      service.predict(toAiSurvey(answers), { fetch: timedFetch }),
-      MODEL_TIMEOUT_MS + 500,
-      'Medical prediction model'
-    );
-    const report = result?.body?.medical_report;
-    if (!report) throw new Error('Model returned no medical_report');
-
-    return {
-      available: true,
-      source: 'nutrihelp_ai_model',
-      model: 'NutriHelp medical-report model',
-      ...normaliseModelReport(report, engineResult),
-    };
+    const gateway = resolveGateway(deps);
+    const data = await gateway.predict(toContractInputs(answers), { userId: deps.userId });
+    return fromContract(data, engineResult);
   } catch (error) {
-    logger.warn('Health assessment: AI model unavailable, using rules engine only', {
-      reason: error.message,
-    });
-    return { available: false, source: 'rules_engine', reason: 'AI model unavailable' };
+    logger.warn('Health assessment: AI prediction gateway failed, using rules engine only', { reason: error.message });
+    return { available: false, source: 'rules_engine', reason: 'AI model unavailable', warnings: [] };
   }
 }
 
@@ -234,11 +265,30 @@ async function callGemini(userMessage) {
   return { text: result.response.text(), model: 'gemini' };
 }
 
-async function getNarrative(engineResult, answers, deps = {}) {
-  const providers = deps.narrativeProviders || [
-    process.env.GROQ_API_KEY && callGroq,
-    process.env.GEMINI_API_KEY && callGemini,
+/**
+ * Gemini's unpaid tier lets Google use submitted content to improve its
+ * products, so Gemini is only used when the key is confirmed to be on a paid
+ * plan (HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true). Groq does not train on API
+ * data.
+ */
+function defaultProviders(env = process.env) {
+  return [
+    env.GROQ_API_KEY && callGroq,
+    env.GEMINI_API_KEY && String(env.HEALTH_ASSESSMENT_GEMINI_PAID_TIER).toLowerCase() === 'true' && callGemini,
   ].filter(Boolean);
+}
+
+/**
+ * @param {object} engineResult
+ * @param {object} answers
+ * @param {object} [deps]
+ * @param {boolean} [deps.allowExternalAi=true] false when the user declined an
+ *        external AI summary; nothing is sent to any provider.
+ */
+async function getNarrative(engineResult, answers, deps = {}) {
+  if (deps.allowExternalAi === false) return templateNarrative(engineResult);
+
+  const providers = deps.narrativeProviders || defaultProviders();
 
   if (!providers.length) return templateNarrative(engineResult);
 
@@ -261,6 +311,8 @@ module.exports = {
   templateNarrative,
   parseNarrative,
   buildNarrativeFacts,
-  normaliseModelReport,
+  fromContract,
+  defaultProviders,
+  toPercent,
   DOMAIN_LABELS,
 };
