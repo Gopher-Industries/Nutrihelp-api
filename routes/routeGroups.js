@@ -54,6 +54,7 @@ const routeGroups = [
       ['/api/recipeImageClassification', './recipeImageClassification'],
       ['/api/medical-report', './medicalPrediction'],
       ['/api/health-assessment', './healthAssessment'],
+      ['/api/ai-assessment', './aiAssessment'],
       ['/api/meal-plan', './mealPlanAIRoutes'],
       ['/api/barcode', './barcodeScanning'],
     ],
