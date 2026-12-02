@@ -8,6 +8,10 @@ servers:
 - url: https://localhost:8443/api
   description: Local development (TLS 1.3)
 tags:
+- name: HealthAssessment
+  description: FE-04 AI Health Assessment (scores, AI insights, history, plan)
+- name: AIAssessment
+  description: FE-06 AI model predictions for the assessment screen (contract v1)
 - name: System
   description: System and security monitoring endpoints
 - name: LoginDashboard
@@ -3794,6 +3798,199 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
+  /ai-assessment/contract:
+    get:
+      tags:
+      - AIAssessment
+      summary: AI assessment prediction contract (FE-06)
+      description: Contract version, input fields with ranges, enums, error codes and thresholds. Lets web and mobile clients confirm they speak the same version. See technical_docs/AI Assessment Prediction Contract.md.
+      responses:
+        '200':
+          description: Contract definition
+  /ai-assessment/predict:
+    post:
+      tags:
+      - AIAssessment
+      summary: AI model prediction for the assessment screen (FE-06)
+      description: Maps plain-unit inputs to the AI model, normalises its output and always answers in the v1 contract. When the model is down, times out or the circuit is open, returns 200 with prediction.status unavailable and a BMI-only estimate. Rate limited per user.
+      security:
+      - BearerAuth: []
+      parameters:
+      - in: header
+        name: X-Contract-Version
+        required: false
+        schema:
+          type: string
+          example: v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AIAssessmentPredictRequest'
+      responses:
+        '200':
+          description: Prediction (from the AI model, or a fallback estimate)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIAssessmentPredictResponse'
+        '400':
+          description: VALIDATION_ERROR (with errors[]) or CONTRACT_VERSION_UNSUPPORTED
+        '401':
+          description: Not signed in
+        '429':
+          description: AI_ASSESSMENT_RATE_LIMITED
+        '500':
+          description: INTERNAL_ERROR
+  /health-assessment/questions:
+    get:
+      tags:
+      - HealthAssessment
+      summary: Questionnaire definition for the AI Health Assessment screen (FE-04)
+      description: Sections and questions with types, units, ranges and options. The frontend renders the wizard from this response and the API validates submissions against the same definition.
+      responses:
+        '200':
+          description: Questionnaire
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: '#/components/schemas/HealthAssessmentQuestionnaire'
+  /health-assessment:
+    post:
+      tags:
+      - HealthAssessment
+      summary: Submit a health assessment
+      description: Scores six health domains, screens type 2 diabetes risk (AUSDRISK-adapted), queries the NutriHelp AI model and an LLM for insights (each with fallback), compares with the previous assessment and stores the result encrypted at rest. Rate limited per user.
+      security:
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HealthAssessmentSubmission'
+      responses:
+        '201':
+          description: Assessment computed and saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthAssessmentEnvelope'
+        '200':
+          description: Assessment computed but not saved (save=false or storage unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthAssessmentEnvelope'
+        '400':
+          description: Validation error. details lists each invalid field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthAssessmentError'
+        '401':
+          description: Not signed in
+        '429':
+          description: Too many submissions
+  /health-assessment/history:
+    get:
+      tags:
+      - HealthAssessment
+      summary: The signed-in user's assessment history, score trend and stats
+      security:
+      - BearerAuth: []
+      parameters:
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 12
+      responses:
+        '200':
+          description: History
+        '401':
+          description: Not signed in
+  /health-assessment/latest:
+    get:
+      tags:
+      - HealthAssessment
+      summary: The signed-in user's most recent full assessment (data is null when none exists)
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          description: Latest assessment or null
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthAssessmentEnvelope'
+        '401':
+          description: Not signed in
+  /health-assessment/{id}:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - HealthAssessment
+      summary: One assessment owned by the signed-in user
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          description: Assessment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthAssessmentEnvelope'
+        '400':
+          description: Invalid id
+        '404':
+          description: Not found or not owned by the user
+    delete:
+      tags:
+      - HealthAssessment
+      summary: Delete one assessment owned by the signed-in user
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          description: Deleted
+        '404':
+          description: Not found or not owned by the user
+  /health-assessment/{id}/plan:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      tags:
+      - HealthAssessment
+      summary: Generate a 4-week health plan from a saved assessment
+      description: Reuses the weekly-plan generator behind /medical-report/plan (AI plan service with local fallback).
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          description: Weekly plan wrapped in the standard envelope
+        '404':
+          description: Not found or not owned by the user
   /medical-report/retrieve:
     post:
       summary: Retrieve AI medical report
@@ -4190,6 +4387,260 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    HealthAssessmentQuestionnaire:
+      type: object
+      properties:
+        version:
+          type: string
+          example: 1.0.0
+        estimatedMinutes:
+          type: integer
+          example: 4
+        disclaimer:
+          type: string
+        sections:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              description:
+                type: string
+              questions:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    label:
+                      type: string
+                    type:
+                      type: string
+                      enum: [number, single, boolean, scale]
+                    required:
+                      type: boolean
+                    unit:
+                      type: string
+                    min:
+                      type: number
+                    max:
+                      type: number
+                    options:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          value: {}
+                          label:
+                            type: string
+    HealthAssessmentSubmission:
+      type: object
+      required: [consent, answers]
+      properties:
+        consent:
+          type: boolean
+          enum: [true]
+        save:
+          type: boolean
+          default: true
+        externalAiSummary:
+          type: boolean
+          default: true
+          description: When false, nothing is sent to an external LLM (Groq / Gemini) and a template summary is written. When true, an anonymised summary (age band, goal, BMI, diabetes screening level, scores, top risk and action titles, calorie and water targets) is sent to write the narrative.
+        answers:
+          type: object
+          description: Keys are question ids from GET /health-assessment/questions.
+          example:
+            gender: female
+            age: 30
+            heightCm: 165
+            weightKg: 60
+            waistCm: 72
+            vegetableFrequency: 3
+            mainMeals: 3
+            snacking: Sometimes
+            highCalorieFoods: false
+            waterIntake: 3
+            monitorsCalories: true
+            sleepHours: 8
+            stressLevel: 2
+            smoker: false
+            alcohol: Sometimes
+            screenTime: 0
+            activityFrequency: 3
+            transport: Walking
+            familyHistoryOverweight: false
+            familyHistoryDiabetes: false
+            highBloodGlucose: false
+            bloodPressureMedication: false
+            primaryGoal: maintain
+            daysPerWeek: 4
+            workoutPlace: home
+    HealthAssessmentEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+              format: uuid
+              nullable: true
+            createdAt:
+              type: string
+              format: date-time
+            persisted:
+              type: boolean
+            result:
+              type: object
+              description: Overall score, six domain scores, body metrics, daily targets, diabetes screening, risk flags and prioritised recommendations.
+            ai:
+              type: object
+              description: model (NutriHelp AI predictions or available=false) and narrative (llm or template).
+            comparison:
+              type: object
+              nullable: true
+            planRequest:
+              type: object
+              description: Body accepted by /medical-report/plan.
+            disclaimer:
+              type: string
+    HealthAssessmentError:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: string
+        code:
+          type: string
+          example: HEALTH_ASSESSMENT_VALIDATION
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+    AIAssessmentPredictRequest:
+      type: object
+      required: [inputs]
+      additionalProperties: false
+      properties:
+        contractVersion:
+          type: string
+          example: v1
+        inputs:
+          type: object
+          additionalProperties: false
+          required: [sex, ageYears, heightCm, weightKg, familyHistoryOverweight, smoker, vegetableFrequency, mainMealsPerDay, snackingFrequency, highCalorieFoods, waterLitresPerDay, monitorsCalories, activityDaysPerWeek, screenTimeHoursPerDay, alcoholFrequency, transport]
+          properties:
+            sex: { type: string, enum: [female, male] }
+            ageYears: { type: integer, minimum: 16, maximum: 100 }
+            heightCm: { type: number, minimum: 120, maximum: 230 }
+            weightKg: { type: number, minimum: 30, maximum: 300 }
+            waistCm: { type: number, minimum: 40, maximum: 200 }
+            familyHistoryOverweight: { type: boolean }
+            familyHistoryDiabetes: { type: boolean }
+            highBloodGlucoseHistory: { type: boolean }
+            bloodPressureMedication: { type: boolean }
+            smoker: { type: boolean }
+            vegetableFrequency: { type: string, enum: [rarely, sometimes, always] }
+            mainMealsPerDay: { type: integer, minimum: 1, maximum: 4 }
+            snackingFrequency: { type: string, enum: [never, sometimes, frequently, always] }
+            highCalorieFoods: { type: boolean }
+            waterLitresPerDay: { type: number, minimum: 0, maximum: 10 }
+            monitorsCalories: { type: boolean }
+            activityDaysPerWeek: { type: integer, minimum: 0, maximum: 7 }
+            screenTimeHoursPerDay: { type: number, minimum: 0, maximum: 24 }
+            alcoholFrequency: { type: string, enum: [never, sometimes, frequently, always] }
+            transport: { type: string, enum: [car, public_transport, motorbike, bicycle, walking] }
+    AIAssessmentPredictResponse:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        meta:
+          type: object
+          properties:
+            contractVersion: { type: string, example: v1 }
+        data:
+          type: object
+          properties:
+            prediction:
+              type: object
+              properties:
+                status: { type: string, enum: [available, unavailable] }
+                source: { type: string, enum: [ai_model, fallback_estimate] }
+                uncertain: { type: boolean }
+                bmi: { type: number, example: 29.0 }
+                weightCategory:
+                  type: object
+                  properties:
+                    code: { type: string, enum: [underweight, healthy, overweight, obese_1, obese_2, obese_3] }
+                    label: { type: string }
+                    modelLabel: { type: string, nullable: true }
+                    confidence: { type: number, nullable: true, minimum: 0, maximum: 1 }
+                    agreesWithBmi: { type: boolean, nullable: true }
+                    source:
+                      type: string
+                      enum: [ai_model, ai_service_estimate, backend_bmi, unlabelled]
+                      description: Where this prediction came from. ai_service_estimate is the AI service's rule-based estimate; unlabelled means the AI service did not say.
+                diabetes:
+                  type: object
+                  nullable: true
+                  properties:
+                    positive: { type: boolean, nullable: true }
+                    riskLevel: { type: string, nullable: true, enum: [low, moderate, high] }
+                    probability:
+                      type: number
+                      nullable: true
+                      minimum: 0
+                      maximum: 1
+                      description: Model score for the positive (diabetes) class.
+                    confidence:
+                      type: number
+                      nullable: true
+                      minimum: 0
+                      maximum: 1
+                      description: Confidence in the result shown. For a negative result this is 1 - probability.
+                    source:
+                      type: string
+                      enum: [ai_model, ai_service_estimate, backend_bmi, unlabelled]
+            model:
+              type: object
+              nullable: true
+              properties:
+                name: { type: string }
+                version: { type: string }
+            explainability:
+              type: object
+              properties:
+                service: { type: string, example: assessment_prediction }
+                source: { type: string, enum: [ai_model, fallback_estimate] }
+                fallbackUsed: { type: boolean }
+                timedOut: { type: boolean }
+                circuitOpen: { type: boolean }
+                durationMs: { type: integer }
+                confidenceThreshold: { type: number }
+                warnings:
+                  type: array
+                  items:
+                    type: string
+                    enum: [model_timeout, model_unreachable, model_bad_response, model_empty_report, circuit_open, low_confidence, probability_unavailable, diabetes_prediction_missing, weight_prediction_missing, model_disagrees_with_bmi, ai_service_estimate, source_unlabelled]
+                generatedAt: { type: string, format: date-time }
+                contractVersion: { type: string, example: v1 }
+            disclaimer: { type: string }
     AllergyCheckRequest:
       type: object
       required:
