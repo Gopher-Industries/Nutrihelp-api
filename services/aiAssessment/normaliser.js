@@ -194,8 +194,13 @@ function normaliseModelPayload(payload, inputs, thresholds = readThresholds()) {
         rawDiabetes.score ??
         rawDiabetes.confidence
     );
-    let positive = toPositive(rawDiabetes.diabetes ?? rawDiabetes.positive);
-    if (positive === null && probability !== null) positive = probability >= 0.5;
+    const rawFlag = rawDiabetes.diabetes ?? rawDiabetes.positive;
+    const flagSent = rawFlag !== undefined && rawFlag !== null && rawFlag !== '';
+    // A flag we cannot read stays unknown (null); it is never shown as negative,
+    // and is not overridden by the score. Only when no flag is sent at all is
+    // the result read from the positive-class score.
+    let positive = flagSent ? toPositive(rawFlag) : null;
+    if (!flagSent && probability !== null) positive = probability >= 0.5;
 
     // Confidence in the result actually shown, not in the positive class.
     let confidence = null;

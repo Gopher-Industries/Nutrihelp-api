@@ -20,9 +20,18 @@
  *   6. Checks 005 FAILS LOUDLY on a database where public.users.user_id is
  *      missing, and leaves nothing half-created.
  *
- * Usage:
+ * Usage (rebuilt baseline):
  *   npm i --no-save pg
  *   DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres \
+ *     node scripts/verify-migration-005.js
+ *
+ * Usage (our real schema): restore a SCHEMA-ONLY dump of the shared database
+ * into a disposable local database, then run with USE_EXISTING_SCHEMA=1. The
+ * baseline step and the destructive "missing users.user_id" check are skipped;
+ * two throwaway users are inserted for the save/retrieve checks.
+ *   pg_dump --schema-only --no-owner --no-privileges -n public "$SUPABASE_DB_URL" > schema.sql
+ *   createdb nutrihelp_schema_test && psql nutrihelp_schema_test -f schema.sql
+ *   USE_EXISTING_SCHEMA=1 DATABASE_URL=postgres://localhost/nutrihelp_schema_test \
  *     node scripts/verify-migration-005.js
  *
  * Exits 0 when every check passes.
@@ -42,6 +51,8 @@ if (/supabase\.(co|com)/i.test(DATABASE_URL)) {
   console.error('Refusing to run against a Supabase host. Use a disposable local database.');
   process.exit(2);
 }
+
+const USE_EXISTING_SCHEMA = process.env.USE_EXISTING_SCHEMA === '1';
 
 process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
 
@@ -150,19 +161,55 @@ const answers = {
   bloodPressureMedication: false, primaryGoal: 'maintain', daysPerWeek: 4, workoutPlace: 'home',
 };
 
+/**
+ * Insert a throwaway user. Fills every NOT NULL column without a default with
+ * a dummy value of the right type, so this also works on the real users table.
+ */
+async function createTestUser(q, tag) {
+  const { rows: cols } = await q(`
+    SELECT column_name, data_type
+    FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'users'
+      AND is_nullable = 'NO' AND column_default IS NULL AND is_identity = 'NO'
+      AND column_name <> 'user_id'`);
+  const names = [];
+  const values = [];
+  for (const c of cols) {
+    names.push(`"${c.column_name}"`);
+    if (/char|text/.test(c.data_type)) values.push(`m005-${tag}-${Date.now()}@test.local`);
+    else if (/int|numeric|double|real/.test(c.data_type)) values.push(0);
+    else if (c.data_type === 'boolean') values.push(false);
+    else if (/timestamp|date/.test(c.data_type)) values.push(new Date().toISOString());
+    else if (/json/.test(c.data_type)) values.push('{}');
+    else if (c.data_type === 'uuid') values.push(crypto.randomUUID());
+    else values.push(null);
+  }
+  const text = names.length
+    ? `INSERT INTO public.users (${names.join(', ')}) VALUES (${names.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING user_id`
+    : 'INSERT INTO public.users DEFAULT VALUES RETURNING user_id';
+  return (await q(text, values)).rows[0].user_id;
+}
+
 async function main() {
   const client = new Client({ connectionString: DATABASE_URL });
   await client.connect();
   const q = (text, params) => client.query(text, params);
 
   try {
-    // 1. Baseline + earlier migrations
-    await q(BASELINE);
-    for (const name of ['001_enforce_encryption_constraints.sql', '002_add_privacy_consent_fields.sql',
-      '003_expand_upload_logs_audit_fields.sql', '004_encrypt_health_context.sql']) {
-      await q(sql(name));
+    // 1. Baseline + earlier migrations, or the restored real schema as-is
+    if (USE_EXISTING_SCHEMA) {
+      const users = (await q('SELECT to_regclass(\'public.users\') AS t')).rows[0].t;
+      check('restored schema has public.users', users !== null);
+      if (!users) throw new Error('No public.users in this database; restore the schema-only dump first.');
+      await q('DROP TABLE IF EXISTS public.health_assessments CASCADE');
+    } else {
+      await q(BASELINE);
+      for (const name of ['001_enforce_encryption_constraints.sql', '002_add_privacy_consent_fields.sql',
+        '003_expand_upload_logs_audit_fields.sql', '004_encrypt_health_context.sql']) {
+        await q(sql(name));
+      }
+      check('baseline schema + migrations 001-004 applied', true);
     }
-    check('baseline schema + migrations 001-004 applied', true);
 
     // 2. Migration 005, twice
     await q(sql('005_create_health_assessments.sql'));
@@ -182,8 +229,8 @@ async function main() {
     check('history index (user_id, created_at DESC) exists', idx.length === 1);
 
     // 4. Save and retrieve through the real service, repository and encryption
-    const [{ user_id: userA }] = (await q('INSERT INTO public.users (name, email) VALUES (\'Test A\',\'a@test.local\') RETURNING user_id')).rows;
-    const [{ user_id: userB }] = (await q('INSERT INTO public.users (name, email) VALUES (\'Test B\',\'b@test.local\') RETURNING user_id')).rows;
+    const userA = await createTestUser(q, 'a');
+    const userB = await createTestUser(q, 'b');
     const uidA = Number(userA);
     const uidB = Number(userB);
 
@@ -233,21 +280,25 @@ async function main() {
     const left = (await q('SELECT count(*)::int AS n FROM public.health_assessments WHERE user_id = $1', [userA])).rows[0].n;
     check('deleting the user cascades to their assessments', left === 0, `${left} left`);
 
-    // 6. Must fail loudly without users.user_id
-    await q('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE TABLE public.users (id BIGINT PRIMARY KEY);');
-    let failedLoudly = false;
-    let message = '';
-    try {
-      // Run the file as-is, as the SQL editor would; its own BEGIN/COMMIT must protect it.
-      await q(sql('005_create_health_assessments.sql'));
-    } catch (e) {
-      failedLoudly = true;
-      message = e.message;
-      await q('ROLLBACK'); // end the aborted transaction opened by the file
+    // 6. Must fail loudly without users.user_id (rebuilt baseline only: it drops the schema)
+    if (USE_EXISTING_SCHEMA) {
+      await q('DELETE FROM public.users WHERE user_id = $1', [userB]);
+    } else {
+      await q('DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE TABLE public.users (id BIGINT PRIMARY KEY);');
+      let failedLoudly = false;
+      let message = '';
+      try {
+        // Run the file as-is, as the SQL editor would; its own BEGIN/COMMIT must protect it.
+        await q(sql('005_create_health_assessments.sql'));
+      } catch (e) {
+        failedLoudly = true;
+        message = e.message;
+        await q('ROLLBACK'); // end the aborted transaction opened by the file
+      }
+      check('005 fails loudly when public.users.user_id is missing', failedLoudly && /user_id not found/.test(message), message);
+      const halfCreated = (await q('SELECT to_regclass(\'public.health_assessments\') AS t')).rows[0].t;
+      check('nothing is left half-created after the failure', halfCreated === null);
     }
-    check('005 fails loudly when public.users.user_id is missing', failedLoudly && /user_id not found/.test(message), message);
-    const halfCreated = (await q('SELECT to_regclass(\'public.health_assessments\') AS t')).rows[0].t;
-    check('nothing is left half-created after the failure', halfCreated === null);
   } finally {
     await client.end();
   }

@@ -233,6 +233,19 @@ const screen = toScreenState(result);            // { state, title, message, pre
 
 Set `EXPO_PUBLIC_AI_MOCK=fallback` (or any screen state) to see each state without the backend. The SecureStore key is an example; use whatever key the app already stores the token under.
 
+## Consumers
+
+There is one prediction path. Every screen that needs the medical-report model goes through `services/aiAssessment/gateway.js`:
+
+| Consumer | How it calls the gateway |
+|---|---|
+| Mobile / web prediction screen | `POST /api/ai-assessment/predict` (HTTP, this contract) |
+| FE-04 AI Health Assessment | In-process: `aiInsights.getModelPredictions` converts the questionnaire answers to contract inputs (`toContractInputs`) and calls `gateway.predict`, then adds its own agreement checks against its scoring engine. No extra HTTP hop. |
+
+So both screens use the same feature encoding, the same meaning for `probability` and `confidence`, the same per-prediction `source`, fallback, circuit breaker and metrics. A model change is made once, in `featureMapper.js` and `normaliser.js`.
+
+An unreadable diabetes flag stays `positive: null` (unknown), even if a score is sent. It is never shown as a negative result.
+
 ## Configuration
 
 | Variable | Default | Purpose |

@@ -165,7 +165,11 @@ export default function ResultsView({ assessment, onRetake, onShowHistory }) {
                 <div>
                   <dt>Diabetes risk signal</dt>
                   <dd>
-                    {model.diabetes.positive ? 'Signal detected' : 'No signal detected'}
+                    {model.diabetes.positive === true
+                      ? 'Signal detected'
+                      : model.diabetes.positive === false
+                        ? 'No signal detected'
+                        : 'Unclear: the model\'s answer could not be read'}
                     {model.diabetes.confidence != null && <small> ({model.diabetes.confidence}% confidence)</small>}
                     <SourceNote source={model.diabetes.source} />
                     <Agreement agrees={model.diabetes.agreesWithScreening} text="the screening score" />

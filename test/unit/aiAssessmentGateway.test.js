@@ -313,6 +313,17 @@ describe('FE-06 AI assessment gateway', () => {
       expect(fromService.explainability.warnings).to.deep.equal(['model_empty_report']);
     });
 
+    it('keeps an unreadable diabetes flag unknown even when a score is sent', () => {
+      const out = normaliser.normaliseModelPayload(
+        report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'model' }, diabetes_prediction: { diabetes: 'maybe', confidence: 0.7, source: 'model' } }),
+        inputs(),
+        THRESHOLDS
+      );
+      expect(out.prediction.diabetes.positive).to.equal(null);
+      expect(out.prediction.diabetes.confidence).to.equal(null);
+      expect(out.prediction.diabetes.probability).to.equal(0.7);
+    });
+
     it('carries model_version through from the AI service', async () => {
       const data = await gatewayWith(async () => ({
         body: report({ obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'model' } }, { model_version: '2026.12.1' }),

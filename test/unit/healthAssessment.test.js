@@ -6,7 +6,7 @@ const { expect } = require('chai');
 
 const engine = require('../../services/healthAssessment/scoringEngine');
 const ai = require('../../services/healthAssessment/aiInsights');
-const { getQuestionnaire, toAiSurvey, toPlanSurvey, QUESTIONS } = require('../../services/healthAssessment/questionnaire');
+const { getQuestionnaire, toContractInputs, toPlanSurvey, QUESTIONS } = require('../../services/healthAssessment/questionnaire');
 const { validateSubmission } = require('../../validators/healthAssessmentValidator');
 const { createHealthAssessmentService, buildComparison } = require('../../services/healthAssessmentService');
 
@@ -77,15 +77,31 @@ describe('FE-04 Health assessment', () => {
       expect(q.disclaimer).to.match(/not a medical diagnosis/);
     });
 
-    it('maps answers onto every AI model feature', () => {
-      const survey = toAiSurvey(healthyAnswers());
-      expect(survey).to.deep.equal({
-        Gender: 2, Age: 30, Height: 1.65, Weight: 60, family_history_with_overweight: 'no',
-        FAVC: 0, FCVC: 3, NCP: 3, CAEC: 1, SMOKE: 0, CH2O: 3, SCC: 'yes',
-        FAF: 3, TUE: 0, CALC: 1, MTRANS: 'Walking',
+    it('maps answers onto the FE-06 contract inputs, which pass contract validation', () => {
+      const { requestSchema } = require('../../services/aiAssessment/schemas');
+      for (const answers of [healthyAnswers(), highRiskAnswers()]) {
+        const inputs = toContractInputs(answers);
+        const { error } = requestSchema.validate({ inputs });
+        expect(error, error && error.message).to.equal(undefined);
+      }
+      expect(toContractInputs(healthyAnswers())).to.include({
+        sex: 'female', ageYears: 30, heightCm: 165, weightKg: 60, snackingFrequency: 'sometimes',
+        alcoholFrequency: 'sometimes', vegetableFrequency: 'always', transport: 'walking',
       });
-      const high = toAiSurvey(highRiskAnswers());
-      expect(high).to.include({ Gender: 1, CAEC: 3, CALC: 2, SMOKE: 1, FAVC: 1, family_history_with_overweight: 'yes', SCC: 'no' });
+    });
+
+    it('lands every answer band on the same model code it had before', () => {
+      const { toModelFeatures } = require('../../services/aiAssessment/featureMapper');
+      const base = healthyAnswers();
+      const codes = (patch) => toModelFeatures(toContractInputs({ ...base, ...patch }));
+      expect([1, 2, 3].map((v) => codes({ waterIntake: v }).CH2O)).to.deep.equal([1, 2, 3]);
+      expect([0, 1, 2, 3].map((v) => codes({ activityFrequency: v }).FAF)).to.deep.equal([0, 1, 2, 3]);
+      expect([0, 1, 2].map((v) => codes({ screenTime: v }).TUE)).to.deep.equal([0, 1, 2]);
+      expect([1, 2, 3].map((v) => codes({ vegetableFrequency: v }).FCVC)).to.deep.equal([1, 2, 3]);
+      expect(['no', 'Sometimes', 'Frequently', 'Always'].map((v) => codes({ snacking: v }).CAEC)).to.deep.equal([0, 1, 2, 3]);
+      expect(['no', 'Sometimes', 'Frequently', 'Always'].map((v) => codes({ alcohol: v }).CALC)).to.deep.equal([0, 1, 2, 2]);
+      expect(codes({ gender: 'male' }).Gender).to.equal(1);
+      expect(codes({ gender: 'female' }).Gender).to.equal(2);
     });
 
     it('builds a plan survey accepted by /api/medical-report/plan', () => {
@@ -289,6 +305,46 @@ describe('FE-04 Health assessment', () => {
       }
     });
 
+    it('keeps an unreadable diabetes answer unknown instead of showing it as negative', async () => {
+      const answers = highRiskAnswers();
+      const predictionService = {
+        predict: async () => ({
+          body: {
+            medical_report: {
+              obesity_prediction: { obesity_level: 'Obesity_Type_II', confidence: 0.9, source: 'model' },
+              diabetes_prediction: { diabetes: 'maybe', confidence: 0.7, source: 'model' },
+            },
+          },
+        }),
+      };
+      const model = await ai.getModelPredictions(answers, engine.assess(answers), { predictionService, fetch: async () => ({}) });
+      expect(model.available).to.equal(true);
+      expect(model.diabetes.positive).to.equal(null);
+      expect(model.diabetes.confidence).to.equal(null);
+      expect(model.diabetes.agreesWithScreening).to.equal(null);
+      expect(model.includesEstimate).to.equal(true);
+
+      // The plan then uses the rules engine's diabetes result, not a guessed negative.
+      const { buildPlanRequest } = require('../../services/healthAssessmentService');
+      const result = engine.assess(answers);
+      const plan = buildPlanRequest(answers, result, model);
+      expect(plan.medical_report[0].diabetes_prediction).to.deep.equal({
+        diabetes: result.diabetesRisk.level.key === 'high',
+        confidence: null,
+      });
+    });
+
+    it('uses the FE-06 gateway as its only prediction path', async () => {
+      const calls = [];
+      const gateway = { predict: async (inputs, context) => { calls.push({ inputs, context }); return { prediction: { status: 'unavailable' }, explainability: { warnings: ['circuit_open'] } }; } };
+      const answers = healthyAnswers();
+      const model = await ai.getModelPredictions(answers, engine.assess(answers), { gateway, userId: 7 });
+      expect(calls).to.have.length(1);
+      expect(calls[0].inputs).to.deep.equal(toContractInputs(answers));
+      expect(calls[0].context).to.deep.equal({ userId: 7 });
+      expect(model).to.deep.include({ available: false, warnings: ['circuit_open'] });
+    });
+
     it('keeps a genuine 0 confidence and uses null when it is missing', () => {
       expect(ai.toPercent(0)).to.equal(0);
       expect(ai.toPercent(null)).to.equal(null);
@@ -316,7 +372,8 @@ describe('FE-04 Health assessment', () => {
       const answers = healthyAnswers();
       const predictionService = { predict: async () => { throw new Error('ECONNREFUSED'); } };
       const model = await ai.getModelPredictions(answers, engine.assess(answers), { predictionService, fetch: async () => ({}) });
-      expect(model).to.deep.equal({ available: false, source: 'rules_engine', reason: 'AI model unavailable' });
+      expect(model).to.deep.include({ available: false, source: 'rules_engine', reason: 'AI model unavailable' });
+      expect(model.warnings).to.deep.equal(['model_unreachable']);
     });
 
     it('uses the LLM narrative when a provider answers with JSON', async () => {

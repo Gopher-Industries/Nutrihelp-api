@@ -43,7 +43,7 @@ services/healthAssessmentService.js        orchestration
 services/healthAssessment/
   questionnaire.js     single source of truth for questions (UI, validation, AI mapping)
   scoringEngine.js     pure, deterministic scoring
-  aiInsights.js        NutriHelp AI model + LLM narrative, each with fallback
+  aiInsights.js        AI model check via the FE-06 gateway + LLM narrative, each with fallback
 repositories/healthAssessmentRepository.js encrypted persistence, scoped by user
 database/migrations/005_create_health_assessments.sql
 ```
@@ -62,7 +62,9 @@ database/migrations/005_create_health_assessments.sql
 
 ### Reliability
 
-- **AI model down?** The assessment still completes from the rules engine and the screen says so. The model call has an 8 s timeout.
+- **One prediction path (FE-06).** FE-04 does not call the AI model directly. It sends its answers, converted to FE-06 contract inputs (`toContractInputs`), to the FE-06 prediction gateway in-process (`services/aiAssessment/gateway.js`), the same code behind `POST /api/ai-assessment/predict`. Both screens therefore share one feature encoding, one meaning for confidence and probability, the same source labels, fallback, circuit breaker and metrics. FE-04 only adds its own checks of whether the model agrees with its scoring engine.
+- **AI model down?** The assessment still completes from the rules engine and the screen says so. Timeout and circuit breaker are the FE-06 gateway's (`AI_ASSESSMENT_MODEL_TIMEOUT_MS`, 8 s).
+- **Unknown model answers stay unknown.** If the model's diabetes answer can't be read, it is shown as "Unclear", never as a negative, and the 4-week plan uses the scoring engine's diabetes result instead.
 - **No LLM key or LLM fails?** A deterministic summary is written instead (Groq first, then Gemini if `HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true`, 12 s timeout each).
 - **AI service returns its own estimate?** The NutriHelp-AI service can answer 200 with a rule-based estimate when one of its models fails. Each prediction carries a `source` (`ai_model`, `ai_service_estimate` or `unlabelled`) and the screen labels anything that is not model output. An empty `medical_report` is treated as "model unavailable", never as a result.
 - **Confidence.** Model scores are 0-1. For diabetes the score is the probability of the positive class, so the confidence shown is for the result displayed (a negative with score 0.10 shows 90%). A genuine 0 is kept; a missing confidence is `null`, including in the 4-week plan request. No confidence is invented.
@@ -84,13 +86,13 @@ database/migrations/005_create_health_assessments.sql
 
 1. Run `database/migrations/005_create_health_assessments.sql` in the Supabase SQL editor. It requires `public.users.user_id` and fails with an error if it is missing, so the `ON DELETE CASCADE` foreign key is always created.
 2. Make sure `ENCRYPTION_KEY` is set (already required by CS-17).
-3. Optional: `GROQ_API_KEY`, or `GEMINI_API_KEY` with `HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true` (paid key only), for the AI summary, and `AI_BASE_URL` for the NutriHelp AI model. `AI_BASE_URL` must include the `/ai-model/medical-report` prefix; the backend posts to `{AI_BASE_URL}/retrieve`. Optional tuning: `HEALTH_ASSESSMENT_SUBMIT_LIMIT`, `HEALTH_ASSESSMENT_MODEL_TIMEOUT_MS`, `HEALTH_ASSESSMENT_NARRATIVE_TIMEOUT_MS`.
+3. Optional: `GROQ_API_KEY`, or `GEMINI_API_KEY` with `HEALTH_ASSESSMENT_GEMINI_PAID_TIER=true` (paid key only), for the AI summary, and `AI_BASE_URL` for the NutriHelp AI model. `AI_BASE_URL` must include the `/ai-model/medical-report` prefix; the backend posts to `{AI_BASE_URL}/retrieve`. Optional tuning: `HEALTH_ASSESSMENT_SUBMIT_LIMIT`, `HEALTH_ASSESSMENT_NARRATIVE_TIMEOUT_MS`, and the FE-06 `AI_ASSESSMENT_*` settings for the model call.
 
 ## Frontend integration
 
 Files: `src/api/healthAssessment.js` and `src/pages/HealthAssessment/`. No new dependencies; it uses React and the shared axios client (`src/api/client.js`).
 
-Copy both into the NutriHelp web app and add a route:
+These files are kept here as the reference implementation for review. They are not served by the API; the screen goes live once it is added to the NutriHelp web repo (separate PR there). Copy both into the NutriHelp web app and add a route:
 
 ```jsx
 import HealthAssessment from './pages/HealthAssessment';
@@ -106,4 +108,4 @@ The service sends `Authorization: Bearer <token>` from local or session storage 
 npx mocha test/unit/healthAssessment.test.js test/unit/healthAssessmentRoutes.test.js --exit
 ```
 
-37 tests covering the questionnaire, validator, every formula, risk and recommendation rules, AI fallback paths, persistence failure, history, ownership (404), auth on every endpoint, and plan generation. They run without a database, AI server or API key, and sit in `test/unit` so they run in the blocking CI job.
+Tests covering the questionnaire, validator, every formula, risk and recommendation rules, AI fallback paths, persistence failure, history, ownership (404), auth on every endpoint, and plan generation. They run without a database, AI server or API key, and sit in `test/unit` so they run in the blocking CI job.

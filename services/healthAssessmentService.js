@@ -50,7 +50,8 @@ const BMI_KEY_TO_OBESITY_LEVEL = {
  */
 function buildPlanRequest(answers, result, model) {
   const useObesity = Boolean(model?.available && model.obesity?.level);
-  const useDiabetes = Boolean(model?.available && model.diabetes);
+  // An unknown model diabetes result (positive: null) falls back to the rules engine.
+  const useDiabetes = Boolean(model?.available && typeof model.diabetes?.positive === 'boolean');
 
   const obesityLevel = useObesity ? model.obesity.level : BMI_KEY_TO_OBESITY_LEVEL[result.body.bmiCategory.key];
   const diabetes = useDiabetes ? model.diabetes.positive : result.diabetesRisk.level.key === 'high';
@@ -115,7 +116,7 @@ function createHealthAssessmentService(deps = {}) {
       const result = engine.assess(answers);
 
       const [model, narrative, previous] = await Promise.all([
-        ai.getModelPredictions(answers, result),
+        ai.getModelPredictions(answers, result, { userId }),
         // Only send the anonymised summary to an external LLM if the user agreed.
         ai.getNarrative(result, answers, { allowExternalAi: externalAiSummary !== false }),
         userId ? safePrevious(userId) : Promise.resolve(null),

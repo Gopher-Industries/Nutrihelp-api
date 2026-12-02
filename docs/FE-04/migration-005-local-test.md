@@ -47,6 +47,20 @@ PASS  nothing is left half-created after the failure
 21/21 checks passed
 ```
 
+## Testing against our real schema
+
+The run above uses a rebuilt baseline. To test against the actual shared-database schema without touching it, someone with database access can restore a **schema-only** dump (no data) into a disposable local database and run the script in existing-schema mode:
+
+```bash
+pg_dump --schema-only --no-owner --no-privileges -n public "$SUPABASE_DB_URL" > schema.sql
+createdb nutrihelp_schema_test
+psql nutrihelp_schema_test -f schema.sql
+npm i --no-save pg
+USE_EXISTING_SCHEMA=1 DATABASE_URL=postgres://localhost/nutrihelp_schema_test node scripts/verify-migration-005.js
+```
+
+`pg_dump --schema-only` only reads table definitions. In this mode the script skips the baseline and the destructive negative check, creates two throwaway users (filling any required columns), and runs the same 19 save, retrieve, cascade and RLS checks. A dry run against a stricter users table (integer `user_id`, several NOT NULL columns) passed 19/19.
+
 ## Notes
 
 - The baseline is a reconstruction, not a dump of production. Before running on the shared database, confirm `public.users.user_id` exists and is the primary key (or unique). If it is missing, 005 now stops with an error and creates nothing.
