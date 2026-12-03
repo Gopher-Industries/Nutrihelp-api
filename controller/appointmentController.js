@@ -7,7 +7,7 @@ const {
   deleteAppointmentById,
   getAppointmentsByUserId,
 } = require('../model/appointmentModel');
-const supabase = require('../dbConnection');
+const userWellnessService = require('../services/userWellnessService');
 
 function validationFailure(res, errors) {
   return res.status(400).json({ errors: errors.array() });
@@ -15,10 +15,7 @@ function validationFailure(res, errors) {
 
 function resolveAppointmentUserId(req) {
   const requestUserId =
-    req.body?.userId ||
-    req.body?.user_id ||
-    req.query?.userId ||
-    req.query?.user_id;
+    req.body?.userId || req.body?.user_id || req.query?.userId || req.query?.user_id;
   const currentUserId = req.user?.userId;
   const role = String(req.user?.role || '').toLowerCase();
 
@@ -55,10 +52,22 @@ const saveAppointmentV2 = async (req, res) => {
     return validationFailure(res, errors);
   }
   const userId = resolveAppointmentUserId(req);
-  const { title, doctor, type, date, time, location, address, phone, notes, reminder, status, } = req.body;
+  const { title, doctor, type, date, time, location, address, phone, notes, reminder, status } =
+    req.body;
   try {
     const appointment = await addAppointmentModelV2({
-      userId, title, doctor, type, date, time, location, address, phone, notes, reminder, status: status || "scheduled", 
+      userId,
+      title,
+      doctor,
+      type,
+      date,
+      time,
+      location,
+      address,
+      phone,
+      notes,
+      reminder,
+      status: status || 'scheduled',
     });
     res.status(201).json({ message: 'Appointment saved successfully', appointment });
   } catch (error) {
@@ -73,15 +82,28 @@ const updateAppointment = async (req, res) => {
   }
   const { id } = req.params;
   const userId = resolveAppointmentUserId(req);
-  const { title, doctor, type, date, time, location, address, phone, notes, reminder, status, } = req.body;
+  const { title, doctor, type, date, time, location, address, phone, notes, reminder, status } =
+    req.body;
   try {
     const updatedAppointment = await updateAppointmentModel(id, userId, {
-      title, doctor, type, date, time, location, address, phone, notes, reminder, status,
+      title,
+      doctor,
+      type,
+      date,
+      time,
+      location,
+      address,
+      phone,
+      notes,
+      reminder,
+      status,
     });
     if (!updatedAppointment) {
       return res.status(404).json({ message: 'Appointment not found' });
     }
-    res.status(200).json({ message: 'Appointment updated successfully', appointment: updatedAppointment });
+    res
+      .status(200)
+      .json({ message: 'Appointment updated successfully', appointment: updatedAppointment });
   } catch (error) {
     return internalFailure(res, 'Error updating appointment', error, { appointmentId: id, userId });
   }
@@ -120,16 +142,12 @@ const getAppointmentsV2 = async (req, res) => {
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
 
-    let query = supabase
-      .from('appointments')
-      .select('*', { count: 'exact' })
-      .range(from, to);
-
-    if (userId) query = query.eq('user_id', userId);
-    if (search) query = query.ilike('title', `%${search}%`);
-
-    const { data: appointments, error, count } = await query;
-    if (error) throw error;
+    const { appointments, count } = await userWellnessService.getAppointmentsPage({
+      userId,
+      search,
+      from,
+      to,
+    });
 
     res.status(200).json({
       page,
