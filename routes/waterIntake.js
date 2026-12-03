@@ -1,8 +1,8 @@
 const express = require('express');
 const router = express.Router();
-const supabase = require('../dbConnection');
 const { authenticateToken } = require('../middleware/authenticateToken');
 const normalizeId = require('../utils/normalizeId');
+const userWellnessService = require('../services/userWellnessService');
 
 function resolveWaterIntakeUserId(req) {
   const requestUserId = req.query.user_id || req.body?.user_id;
@@ -30,13 +30,8 @@ router.get('/', authenticateToken, async (req, res) => {
     const userId = resolveWaterIntakeUserId(req);
     const date = normalizeIsoDate(req.query.date);
 
-    const { data, error } = await supabase
-      .from('water_intake')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('date', date);
+    const data = await userWellnessService.getWaterIntakeByUserAndDate(userId, date);
 
-    if (error) throw error;
     res.json(data);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -50,39 +45,14 @@ router.post('/', authenticateToken, async (req, res) => {
     const date = normalizeIsoDate(req.body?.date);
 
     if (!userId || amountMl == null) {
-      return res.status(400).json({ error: 'user_id and amount_ml are required' });
+      return res.status(400).json({
+        error: 'user_id and amount_ml are required',
+      });
     }
 
-    const { data: existingRows, error: lookupError } = await supabase
-      .from('water_intake')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('date', date)
-      .limit(1);
+    const { data, created } = await userWellnessService.saveWaterAmount(userId, amountMl, date);
 
-    if (lookupError) throw lookupError;
-
-    const existingEntry = Array.isArray(existingRows) ? existingRows[0] : null;
-    let data;
-    let error;
-
-    if (existingEntry?.id) {
-      ({ data, error } = await supabase
-        .from('water_intake')
-        .update({ amount_ml: amountMl, date })
-        .eq('id', existingEntry.id)
-        .select()
-        .single());
-    } else {
-      ({ data, error } = await supabase
-        .from('water_intake')
-        .insert([{ user_id: userId, amount_ml: amountMl, date }])
-        .select()
-        .single());
-    }
-
-    if (error) throw error;
-    res.status(existingEntry?.id ? 200 : 201).json(data);
+    res.status(created ? 201 : 200).json(data);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
