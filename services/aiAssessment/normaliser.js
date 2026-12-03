@@ -45,8 +45,21 @@ const MODEL_LABEL_TO_CODE = {
 
 const CODE_TO_LABEL = Object.fromEntries(BMI_BANDS.map((b) => [b.code, b.label]));
 
-const POSITIVE_WORDS = ['true', 'yes', 'positive', 'detected', '1'];
-const NEGATIVE_WORDS = ['false', 'no', 'negative', 'not detected', '0', 'no risk', 'none'];
+// Exact answers the AI service may send for the diabetes flag.
+const POSITIVE_WORDS = ['true', 'yes', 'y', 'positive', 'detected', '1'];
+const NEGATIVE_WORDS = ['false', 'no', 'n', 'negative', 'not detected', '0', 'no risk', 'none'];
+
+// Checked FIRST: phrases that mean the model could not decide. Without this,
+// "could not determine" would be read as a negative because it contains "not".
+const UNKNOWN_PATTERN =
+  /\b(could not|couldn't|cannot|can't|unable|not able|unknown|undetermined|indeterminate|inconclusive|uncertain|unclear|not available|unavailable|insufficient|error|n\/a|maybe|possibly)\b/;
+
+// A negation directly in front of a positive term, e.g. "not detected",
+// "no diabetes risk signal detected", "not elevated".
+const NEGATIVE_PATTERN =
+  /\bnot (detected|elevated|positive|present|at risk|diabetic)\b|\bno\b.*\b(risk|signal|diabetes|indication)\b|\bnegative\b/;
+
+const POSITIVE_PATTERN = /\b(detected|elevated|positive|present|at risk)\b/;
 
 function readThresholds(env = process.env) {
   const confidence = Number(env.AI_ASSESSMENT_CONFIDENCE_THRESHOLD);
@@ -85,15 +98,22 @@ function toUnitInterval(value) {
   return null;
 }
 
-/** true, false, or null when the value cannot be read safely. */
+/**
+ * Read the diabetes flag: true, false, or null when it cannot be read safely.
+ * Anything not clearly positive or clearly negative stays null (unknown) so it
+ * is never shown as a negative result.
+ */
 function toPositive(value) {
   if (typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value > 0 : null;
+  if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : null;
   if (typeof value !== 'string') return null;
-  const s = value.trim().toLowerCase();
+  const s = value.trim().toLowerCase().replace(/\s+/g, ' ');
   if (!s) return null;
-  if (NEGATIVE_WORDS.includes(s) || /\bno\b.*\b(risk|signal)\b/.test(s) || /\bnot\b/.test(s)) return false;
-  if (POSITIVE_WORDS.includes(s) || /\b(detected|elevated|positive)\b/.test(s)) return true;
+  if (NEGATIVE_WORDS.includes(s)) return false;
+  if (POSITIVE_WORDS.includes(s)) return true;
+  if (UNKNOWN_PATTERN.test(s)) return null;
+  if (NEGATIVE_PATTERN.test(s)) return false;
+  if (POSITIVE_PATTERN.test(s)) return true;
   return null;
 }
 

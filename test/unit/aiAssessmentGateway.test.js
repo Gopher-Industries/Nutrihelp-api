@@ -76,6 +76,40 @@ describe('FE-06 AI assessment gateway', () => {
       expect(normaliser.toPositive(undefined)).to.equal(null);
     });
 
+    it('reads "not detected" as negative and "could not determine" as unknown', () => {
+      expect(normaliser.toPositive('not detected')).to.equal(false);
+      expect(normaliser.toPositive('could not determine')).to.equal(null);
+    });
+
+    it('keeps every undecided answer unknown instead of negative', () => {
+      ['could not determine', 'Could not determine diabetes risk', 'cannot determine', 'unable to assess',
+        'unknown', 'inconclusive', 'not available', 'undetermined', 'uncertain', 'error', 'N/A', 'maybe']
+        .forEach((v) => expect(normaliser.toPositive(v), v).to.equal(null));
+    });
+
+    it('still reads clear negatives and positives', () => {
+      ['not detected', 'No diabetes risk signal detected', 'negative', 'no', 'false', 'none', 'not elevated', 'no risk']
+        .forEach((v) => expect(normaliser.toPositive(v), v).to.equal(false));
+      ['detected', 'Potential diabetes risk signal detected', 'positive', 'yes', 'true', 'elevated risk']
+        .forEach((v) => expect(normaliser.toPositive(v), v).to.equal(true));
+    });
+
+    it('only accepts 1 and 0 as numeric flags', () => {
+      expect(normaliser.toPositive(1)).to.equal(true);
+      expect(normaliser.toPositive(0)).to.equal(false);
+      [2, -1, 0.4, NaN].forEach((v) => expect(normaliser.toPositive(v), String(v)).to.equal(null));
+    });
+
+    it('shows "could not determine" as unknown all the way through the gateway', () => {
+      const out = normaliser.normaliseModelPayload(
+        { medical_report: { obesity_prediction: { obesity_level: 'Obesity_Type_I', confidence: 0.9, source: 'model' }, diabetes_prediction: { diabetes: 'could not determine', confidence: 0.2, source: 'model' } } },
+        inputs(),
+        THRESHOLDS
+      );
+      expect(out.prediction.diabetes.positive).to.equal(null);
+      expect(out.prediction.diabetes.confidence).to.equal(null);
+    });
+
     it('turns probability into a risk level only when a probability exists', () => {
       expect([0.1, 0.3, 0.59, 0.6].map((p) => normaliser.riskLevelFromProbability(p, THRESHOLDS)))
         .to.deep.equal(['low', 'moderate', 'moderate', 'high']);
