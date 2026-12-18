@@ -21,6 +21,7 @@ exports.getRecipeNutritionByName = async (req, res) => {
       .select(`
         recipe_name,
         total_servings,
+        serving_coverage:ingredients->nutrition_coverage,
         calories,
         fat,
         carbohydrates,

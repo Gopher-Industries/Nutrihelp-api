@@ -92,6 +92,7 @@ const filterRecipes = async (req, res) => {
                 id,
                 recipe_name,
                 total_servings,
+                serving_coverage:ingredients->nutrition_coverage,
                 carbohydrates,
                 sugar,
                 cuisine_id,

@@ -114,7 +114,9 @@ paths:
       tags:
       - Recipe
       summary: Create a new recipe
-      description: Creates and saves a user-owned recipe. Returns a simple success payload on completion.
+      description: Saves a user recipe and returns per-serving nutrition calculated from ingredient totals.
+      security:
+      - BearerAuth: []
       requestBody:
         required: true
         content:
@@ -127,7 +129,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/LegacyMutationResponse'
+                $ref: '#/components/schemas/RecipeCreated'
         '400':
           description: Validation failed
           content:
@@ -2352,12 +2354,159 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /recipe/community:
+    get:
+      tags: [Recipe]
+      summary: List published community recipes
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: cuisine_id, schema: {type: integer}}
+      - {in: query, name: cooking_method_id, schema: {type: integer}}
+      - {in: query, name: sort, schema: {type: string, enum: [latest, oldest, name]}}
+      - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 1000, default: 300}}
+      - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200':
+          description: Community recipes and pagination
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/RecipeListResponse'
+                - type: object
+                  properties:
+                    pagination:
+                      type: object
+                      properties:
+                        limit: {type: integer}
+                        offset: {type: integer}
+                        count: {type: integer}
+        '400':
+          description: Invalid filter
+        '500':
+          description: Recipe lookup failed
+  /recipe-library/public:
+    get:
+      tags: [Recipe]
+      summary: List published library recipes
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: meal_type, schema: {type: string}}
+      - {in: query, name: cuisine_id, schema: {type: integer}}
+      - {in: query, name: cooking_method_id, schema: {type: integer}}
+      - {in: query, name: limit, schema: {type: integer, maximum: 300, default: 50}}
+      - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200':
+          description: Library recipes with per-serving nutrition when available
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryRecipeList'
+        '500':
+          description: Recipe lookup failed
+  /recipe-library/community:
+    get:
+      tags: [Recipe]
+      summary: List community library recipes
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: meal_type, schema: {type: string}}
+      - {in: query, name: cuisine_id, schema: {type: integer}}
+      - {in: query, name: cooking_method_id, schema: {type: integer}}
+      - {in: query, name: limit, schema: {type: integer, maximum: 300, default: 50}}
+      - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200':
+          description: Library recipes with per-serving nutrition when available
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryRecipeList'
+        '500':
+          description: Recipe lookup failed
+  /recipe-library/my:
+    get:
+      tags: [Recipe]
+      summary: List my library recipes
+      security:
+      - BearerAuth: []
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: meal_type, schema: {type: string}}
+      - {in: query, name: cuisine_id, schema: {type: integer}}
+      - {in: query, name: cooking_method_id, schema: {type: integer}}
+      - {in: query, name: limit, schema: {type: integer, maximum: 300, default: 50}}
+      - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200':
+          description: Library recipes with per-serving nutrition when available
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryRecipeList'
+        '401':
+          description: Authentication required
+        '500':
+          description: Recipe lookup failed
+  /recipe-library/add-meal:
+    get:
+      tags: [Recipe]
+      summary: List catalog recipes for adding a meal
+      security:
+      - BearerAuth: []
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: meal_type, schema: {type: string}}
+      - {in: query, name: cuisine_id, schema: {type: integer}}
+      - {in: query, name: cooking_method_id, schema: {type: integer}}
+      - {in: query, name: limit, schema: {type: integer, maximum: 300, default: 50}}
+      - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200':
+          description: Library recipes with per-serving nutrition when available
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryRecipeList'
+        '401':
+          description: Authentication required
+        '500':
+          description: Recipe lookup failed
+  /recipe-library/{id}:
+    get:
+      tags: [Recipe]
+      summary: Get a library recipe visible to the current user
+      security:
+      - BearerAuth: []
+      parameters:
+      - {in: path, name: id, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Accessible recipe with per-serving nutrition when available
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean, example: true}
+                  data:
+                    $ref: '#/components/schemas/LibraryRecipeWithServing'
+        '401':
+          description: Authentication required
+        '404':
+          description: Recipe unavailable or inaccessible
+        '500':
+          description: Recipe lookup failed
   /recipe:
     post:
-      summary: Get all recipes
-      description: Retrieves recipes for a given user ID. Returns `404` when the user has no recipes or related data cannot be resolved.
+      security:
+      - BearerAuth: []
+      summary: Get user recipes
+      description: Retrieves user recipes with per-serving nutrition. An empty list is valid.
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -3072,16 +3221,10 @@ paths:
         schema:
           type: string
           example: vegan
-      - name: include_details
-        in: query
-        required: false
-        description: Whether to include full relationship details
-        schema:
-          type: string
-          enum:
-          - true
-          - false
-          default: true
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: cuisine_id, schema: {type: integer}}
+      - {in: query, name: limit, schema: {type: integer, maximum: 200, default: 50}}
+      - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
       responses:
         '200':
           description: Filtered recipes
@@ -3090,41 +3233,7 @@ paths:
               schema:
                 type: array
                 items:
-                  type: object
-                  properties:
-                    id:
-                      type: integer
-                      description: Recipe ID
-                      example: 1
-                    name:
-                      type: string
-                      description: Name of the recipe
-                      example: Vegan Salad
-                    recipe_ingredients:
-                      type: array
-                      description: Ingredients used in the recipe
-                      items:
-                        type: object
-                        properties:
-                          ingredient_id:
-                            type: integer
-                            description: ID of the ingredient
-                            example: 3
-                          ingredients:
-                            type: object
-                            properties:
-                              name:
-                                type: string
-                                description: Name of the ingredient
-                                example: Lettuce
-                              allergen:
-                                type: string
-                                description: Allergen associated with the ingredient
-                                example: null
-                              dietary_flag:
-                                type: string
-                                description: Dietary classification of the ingredient
-                                example: vegan
+                  $ref: '#/components/schemas/RecipeWithServing'
         '400':
           description: Error in filtering recipes
           content:
@@ -3668,31 +3777,49 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [success, data]
                 properties:
-                  recipe_name:
-                    type: string
-                  calories:
-                    type: number
-                  fat:
-                    type: number
-                  carbohydrates:
-                    type: number
-                  protein:
-                    type: number
-                  fiber:
-                    type: number
-                  vitamin_a:
-                    type: number
-                  vitamin_b:
-                    type: number
-                  vitamin_c:
-                    type: number
-                  vitamin_d:
-                    type: number
-                  sodium:
-                    type: number
-                  sugar:
-                    type: number
+                  success: {type: boolean, example: true}
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/RecipeWithServing'
+                    - type: object
+                      properties:
+                        calories: {type: number, nullable: true}
+                        fat: {type: number, nullable: true}
+                        protein: {type: number, nullable: true}
+                        fiber: {type: number, nullable: true}
+                        vitamin_a: {type: number, nullable: true}
+                        vitamin_b: {type: number, nullable: true}
+                        vitamin_c: {type: number, nullable: true}
+                        vitamin_d: {type: number, nullable: true}
+                        sodium: {type: number, nullable: true}
+              examples:
+                complete:
+                  value:
+                    success: true
+                    data:
+                      recipe_name: Example meal
+                      total_servings: 4
+                      carbohydrates: 160
+                      sugar: 32
+                      nutrition_per_serving: {carbohydrates: 40, sugar: 8}
+                incomplete:
+                  value:
+                    success: true
+                    data:
+                      recipe_name: Example with missing carbohydrate
+                      total_servings: 4
+                      carbohydrates: null
+                      sugar: 32
+                      nutrition_per_serving: {carbohydrates: null, sugar: 8}
+                unknownServings:
+                  value:
+                    success: true
+                    data:
+                      recipe_name: Example without a serving count
+                      total_servings: null
+                      nutrition_per_serving: null
         '400':
           description: Missing recipe name query parameter
         '404':
@@ -4190,6 +4317,88 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    NutritionPerServing:
+      type: object
+      nullable: true
+      description: |
+        Grams per serving. Null if the serving count or nutrition basis is unknown or invalid.
+        Never divide again. A missing or incomplete nutrient is null, not zero.
+        Do not assign a carbohydrate tag without a valid carbohydrate value.
+      required: [carbohydrates, sugar]
+      properties:
+        carbohydrates:
+          type: number
+          nullable: true
+          minimum: 0
+          description: Carbohydrate in grams per serving, before display rounding.
+          example: 40
+        sugar:
+          type: number
+          nullable: true
+          minimum: 0
+          description: Total sugar in grams per serving. Added sugar cannot be inferred.
+          example: 8
+    RecipeWithServing:
+      type: object
+      required: [nutrition_per_serving]
+      additionalProperties: true
+      properties:
+        recipe_name:
+          type: string
+          example: Example meal
+        total_servings:
+          type: number
+          nullable: true
+          example: 4
+        carbohydrates:
+          type: number
+          nullable: true
+          description: Whole-recipe carbohydrate in grams.
+          example: 160
+        sugar:
+          type: number
+          nullable: true
+          description: Whole-recipe total sugar in grams.
+          example: 32
+        nutrition_per_serving:
+          $ref: '#/components/schemas/NutritionPerServing'
+    RecipeCreated:
+      type: object
+      required: [message, statusCode, recipe_id, nutrition, nutrition_per_serving]
+      properties:
+        message: {type: string, example: success}
+        statusCode: {type: integer, example: 201}
+        recipe_id: {type: integer, example: 42}
+        nutrition:
+          type: object
+          properties:
+            calories: {type: number, nullable: true}
+            coverage: {type: object, nullable: true, additionalProperties: true}
+        nutrition_per_serving:
+          $ref: '#/components/schemas/NutritionPerServing'
+    LibraryRecipeWithServing:
+      type: object
+      required: [nutrition_per_serving]
+      additionalProperties: true
+      description: |
+        Legacy recipe copies use whole-recipe totals. AI-enriched entries with
+        source admin_ai and ai_generated true already use per-serving values.
+        Other sources, including direct private entries with no known basis,
+        return null for nutrition_per_serving.
+      properties:
+        servings: {type: number, nullable: true, example: 4}
+        nutrition_per_serving:
+          $ref: '#/components/schemas/NutritionPerServing'
+    LibraryRecipeList:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, example: true}
+        count: {type: integer, nullable: true, example: 1}
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/LibraryRecipeWithServing'
     AllergyCheckRequest:
       type: object
       required:
@@ -5432,8 +5641,7 @@ components:
         recipes:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: '#/components/schemas/RecipeWithServing'
     RecipeScaleResponse:
       type: object
       properties:

@@ -5,7 +5,7 @@ const validate = require('../middleware/validate');
 const { getRecipeNutritionQuery } = require('../validators/recipeNutritionValidator');
 
 /**
- * GET /api/recipe/nutrition?name=...
+ * GET /api/recipe/nutritionlog?name=...
  * - validates query param "name"
  * - delegates to controller.getRecipeNutritionByName
  */

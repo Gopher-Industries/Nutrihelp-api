@@ -43,8 +43,15 @@ test('nutrition lookup requests serving count and returns grams per serving', as
     const payload = await getRecipeNutritionByName({ query: { name: 'example' } }, res);
     assert.equal(res.code, 200);
     for (const field of Object.keys(row)) assert.ok(query.columns.includes(field));
+    assert.ok(query.columns.includes('serving_coverage:ingredients->nutrition_coverage'));
     assert.deepEqual(payload.data.nutrition_per_serving, expected);
     assert.equal(payload.data.sugar, 32);
+    query.limit = () => ({ data: [{ ...row, serving_coverage: {
+      ingredients: 2, weighed: 2, counted: { carbohydrates: 1, sugar: 2 },
+    } }] });
+    const partial = await getRecipeNutritionByName({ query: { name: 'partial' } }, res);
+    assert.deepEqual(partial.data.nutrition_per_serving, { carbohydrates: null, sugar: 8 });
+    assert.equal('serving_coverage' in partial.data, false);
   } finally {
     delete require.cache[controller];
     if (original) require.cache[db] = original;
@@ -61,4 +68,29 @@ test('library copies use servings, AI per-serving figures are never divided twic
   assert.equal(withLibraryServing({ ...ai, ai_generated: false }).nutrition_per_serving, null);
   assert.equal(withLibraryServing({ ...legacy, source: 'user_created' }).nutrition_per_serving, null);
   assert.equal(withLibraryServing({ ...legacy, servings: 0 }).nutrition_per_serving, null);
+});
+
+test('user recipes with a small missing ingredient keep totals but hide incomplete per-serving values', () => {
+  const { computeRecipeTotals } = require('../services/nutritionSources/recipeTotals');
+  for (const missing of ['carbohydrates', 'sugar']) {
+    const { totals, coverage } = computeRecipeTotals({
+      rows: [
+        { id: 1, carbohydrates: 40, sugar: 8 },
+        { id: 2, carbohydrates: 40, sugar: 8, [missing]: null },
+      ],
+      ingredientIds: [1, 2], quantities: [396, 4],
+    });
+    assert.ok(totals[missing] > 0);
+    const recipe = { ...totals, total_servings: 4, ingredients: { nutrition_coverage: coverage } };
+    const result = withRecipeServing(recipe);
+    assert.equal(result[missing], totals[missing]);
+    assert.deepEqual(result.nutrition_per_serving, { ...expected, [missing]: null });
+  }
+});
+
+test('retain exact boundaries and values just above them for mobile classification', () => {
+  for (const carbs of [30, 30.001, 60, 60.001]) {
+    const recipe = withRecipeServing({ total_servings: 4, carbohydrates: carbs * 4 });
+    assert.deepEqual(recipe.nutrition_per_serving, { carbohydrates: carbs, sugar: null });
+  }
 });
