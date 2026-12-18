@@ -1,7 +1,8 @@
 const supabase = require('../dbConnection.js');
+const { withRecipeServing } = require('../services/recipeServing');
 
 /**
- * GET /api/recipe/nutrition?name=...
+ * GET /api/recipe/nutritionlog?name=...
  * - Returns standardized envelope: { success: true, data: {...} } or error envelope
  */
 exports.getRecipeNutritionByName = async (req, res) => {
@@ -19,6 +20,7 @@ exports.getRecipeNutritionByName = async (req, res) => {
       .from('recipes')
       .select(`
         recipe_name,
+        total_servings,
         calories,
         fat,
         carbohydrates,
@@ -43,7 +45,7 @@ exports.getRecipeNutritionByName = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Recipe not found' });
     }
 
-    return res.status(200).json({ success: true, data: data[0] });
+    return res.status(200).json({ success: true, data: withRecipeServing(data[0]) });
   } catch (err) {
     console.error('[getRecipeNutritionByName] Unexpected error:', err);
     return res.status(500).json({ success: false, error: 'Server error', details: String(err.message || err) });

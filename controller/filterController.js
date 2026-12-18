@@ -1,4 +1,5 @@
 const supabase = require('../dbConnection');
+const { withRecipeServing } = require('../services/recipeServing');
 
 /**
  * GET /api/filter
@@ -90,6 +91,9 @@ const filterRecipes = async (req, res) => {
             .select(`
                 id,
                 recipe_name,
+                total_servings,
+                carbohydrates,
+                sugar,
                 cuisine_id,
                 dietary,
                 dietary_requirements (
@@ -148,7 +152,7 @@ const filterRecipes = async (req, res) => {
         // Apply final pagination slice after allergy filtering.
         const page = filteredRecipes.slice(0, limit);
 
-        return res.status(200).json(page);
+        return res.status(200).json(page.map(withRecipeServing));
     } catch (error) {
         console.error('Error filtering recipes:', error.message);
         return res.status(400).json({ error: error.message });

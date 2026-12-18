@@ -1,4 +1,5 @@
 const recipeLibraryService = require('../services/recipeLibraryService');
+const { withLibraryServing } = require('../services/recipeServing');
 const multer = require('multer');
 const XLSX = require('xlsx');
 
@@ -104,7 +105,7 @@ function parseImportFile(file) {
 async function listPublished(req, res) {
   try {
     const result = await recipeLibraryService.listPublishedRecipes(getFilters(req));
-    return sendSuccess(res, result.items, { count: result.count });
+    return sendSuccess(res, result.items.map(withLibraryServing), { count: result.count });
   } catch (error) {
     return sendError(res, error, 'RECIPE_LIBRARY_LIST_FAILED');
   }
@@ -116,7 +117,7 @@ async function listCommunity(req, res) {
       ...getFilters(req),
       scope: 'community',
     });
-    return sendSuccess(res, result.items, { count: result.count });
+    return sendSuccess(res, result.items.map(withLibraryServing), { count: result.count });
   } catch (error) {
     return sendError(res, error, 'RECIPE_LIBRARY_COMMUNITY_LIST_FAILED');
   }
@@ -125,7 +126,7 @@ async function listCommunity(req, res) {
 async function listMine(req, res) {
   try {
     const result = await recipeLibraryService.listMyRecipes(req.user.userId, getFilters(req));
-    return sendSuccess(res, result.items, { count: result.count });
+    return sendSuccess(res, result.items.map(withLibraryServing), { count: result.count });
   } catch (error) {
     return sendError(res, error, 'RECIPE_LIBRARY_MY_LIST_FAILED');
   }
@@ -134,7 +135,7 @@ async function listMine(req, res) {
 async function listAddMeal(req, res) {
   try {
     const result = await recipeLibraryService.listAddMealRecipes(req.user.userId, getFilters(req));
-    return sendSuccess(res, result.items, { count: result.count });
+    return sendSuccess(res, result.items.map(withLibraryServing), { count: result.count });
   } catch (error) {
     return sendError(res, error, 'RECIPE_LIBRARY_ADD_MEAL_LIST_FAILED');
   }
@@ -150,7 +151,7 @@ async function getById(req, res) {
         code: 'RECIPE_NOT_FOUND',
       });
     }
-    return sendSuccess(res, recipe);
+    return sendSuccess(res, withLibraryServing(recipe));
   } catch (error) {
     return sendError(res, error, 'RECIPE_LIBRARY_GET_FAILED');
   }
