@@ -1,3 +1,4 @@
+const { withRecipeServing } = require('../services/recipeServing');
 let createRecipe = require("../model/createRecipe.js");
 let getUserRecipes = require("../model/getUserRecipes.js");
 let deleteUserRecipes = require("../model/deleteUserRecipes.js");
@@ -106,7 +107,7 @@ async function decorateRecipes(rows = []) {
 		].filter(Boolean).join(" ").trim() || author?.name || String(author?.email || "").split("@")[0] || `User ${recipe?.user_id || recipe?.author_id || ""}`.trim();
 
 		return {
-			...recipe,
+			...withRecipeServing(recipe),
 			cuisine_name: cuisinesById.get(Number(recipe?.cuisine_id))?.name || "",
 			recipe_visibility: deriveRecipeVisibility(recipe),
 			image_file_name: imageFileName,
@@ -217,6 +218,7 @@ const createAndSaveRecipe = async (req, res) => {
 			message: "success",
 			statusCode: 201,
 			recipe_id: savedData[0].id,
+			nutrition_per_serving: withRecipeServing(recipe).nutrition_per_serving,
 			// Lets the client say "covers 7 of 8 ingredients" or "includes an estimated weight".
 			nutrition: {
 				calories: recipe.calories ?? null,

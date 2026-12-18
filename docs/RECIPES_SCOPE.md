@@ -1,5 +1,7 @@
 # Recipe Backend Scope
 
+See the [FE-12 per-serving contract](FE-12-recipe-serving.md) for response fields and mobile acceptance cases.
+
 This document records what the backend is intentionally responsible for around
 recipe discovery, filtering, and user-created recipes — and what is
 intentionally left to the frontend. The goal is to keep the backend surface
